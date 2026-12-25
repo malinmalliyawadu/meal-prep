@@ -1,0 +1,1 @@
+ALTER TABLE "cook_logs" ADD COLUMN "archived_at" timestamp with time zone;
