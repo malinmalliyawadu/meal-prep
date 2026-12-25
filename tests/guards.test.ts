@@ -14,3 +14,8 @@ it.each(globSync('src/**/*.{ts,tsx}').filter((path) => /^'use server'/m.test(rea
   expect(actions.length).toBeGreaterThan(0);
   for (const action of actions) expect(action.split('\n')[1]).toContain('await requireUser()');
 });
+it.each(globSync('src/app/api/**/route.ts').filter((path) => !/api\/(auth|health)\//.test(path)))('%s checks the session first', (path) => {
+  const handlers = read(path).split(/^export async function (?=[A-Z]+\()/m).slice(1);
+  expect(handlers.length).toBeGreaterThan(0);
+  for (const handler of handlers) expect(handler.split('\n')[1]).toContain('await isSignedIn()');
+});

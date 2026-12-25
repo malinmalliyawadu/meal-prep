@@ -1,0 +1,2 @@
+ALTER TABLE "recipe_ingredients" ADD COLUMN "cooking_method" text;--> statement-breakpoint
+ALTER TABLE "recipe_ingredients" ADD CONSTRAINT "recipe_ingredients_cooking_valid" CHECK ("recipe_ingredients"."cooking_method" in ('raw', 'simmered', 'boiled', 'steamed', 'fried', 'baked'));

@@ -1,5 +1,7 @@
 'use client';
-import { Copy, Fingerprint, Unplug } from 'lucide-react';
+import { Copy, Fingerprint, ListChecks, Search, Unplug, Upload } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { disconnectAction, setThemeAction } from '@/app/actions';
 import { authClient } from '@/lib/auth-client';
@@ -52,6 +54,40 @@ export function ClaudeConnection({ address, connections }: { address: string; co
         })}><Unplug aria-hidden />Disconnect {name}</button>
       ))}
       <p role="status" className="muted">{message}</p>
+    </div>
+  );
+}
+
+export function FoodData({ sources }: { sources: { source: string; name: string; release: string; foods: number }[] }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  async function upload(file: File) {
+    setBusy(true);
+    setError('');
+    setMessage('Loading the food data. This can take a few seconds.');
+    const result: { foods?: number; error?: string } = await fetch('/api/food-data', { method: 'POST', body: file }).then((response) => response.json()).catch(() => ({ error: 'Couldn’t reach the server. Try again.' }));
+    setBusy(false);
+    setMessage(result.error ? '' : `${result.foods!.toLocaleString('en-NZ')} foods loaded.`);
+    setError(result.error ?? '');
+    router.refresh();
+  }
+  return (
+    <div className="stack">
+      {sources.length ? <ul className="muted">{sources.map(({ source, name, release, foods }) => <li key={source}>{name}, {release}: {foods.toLocaleString('en-NZ')} foods{source === 'usda_sr' && ', vitamin K only'}</li>)}</ul>
+        : <p className="muted">Nutrition needs a food composition database. Make the file with <code>npm run food:pack</code>, then upload it here.</p>}
+      <label className="button quiet" aria-disabled={busy}><Upload aria-hidden />{sources.length ? 'Upload a newer file' : 'Upload food data'}
+        <input className="visually-hidden" type="file" accept=".gz,application/gzip" disabled={busy} onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) void upload(file);
+        }} />
+      </label>
+      {sources.length > 0 && <Link className="button quiet" href="/foods"><Search aria-hidden />Search foods</Link>}
+      {sources.length > 0 && <Link className="button quiet" href="/foods/match"><ListChecks aria-hidden />Match ingredients</Link>}
+      <p role="status" className="muted">{message}</p>
+      <p role="alert" className="error">{error}</p>
     </div>
   );
 }

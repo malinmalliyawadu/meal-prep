@@ -1,10 +1,11 @@
-import { BookOpen, CalendarDays, NotebookPen, ShoppingBasket } from 'lucide-react';
+import { Apple, BookOpen, CalendarDays, NotebookPen, ShoppingBasket } from 'lucide-react';
 import Link from 'next/link';
 
 const TABS = [
   { href: '/', label: 'This week', Icon: CalendarDays },
   { href: '/recipes', label: 'Recipes', Icon: BookOpen },
   { href: '/shopping', label: 'Shopping', Icon: ShoppingBasket },
+  { href: '/nutrition', label: 'Nutrition', Icon: Apple },
   { href: '/cooks', label: 'Cook log', Icon: NotebookPen },
 ] as const;
 

@@ -16,6 +16,7 @@ You need Node 24 or newer and Postgres 15 or newer.
 |---|---|
 | `npm test` | Runs all tests. Creates its own `meal_prep_test_*` databases. Set `TEST_POSTGRES_URL` if Postgres is not on localhost:5432. |
 | `npm run typecheck` | Checks types |
+| `npm run food:pack` | Packs the downloaded food databases into one file to upload |
 | `npm run db:generate` | Writes a migration after you change `src/db/schema.ts` |
 
 ## Deploy on Coolify
@@ -58,15 +59,85 @@ To end access, open Settings on the site and choose **Disconnect**. It works at 
 
 | Tool | Changes data |
 |---|---|
-| `search_recipes`, `get_recipe`, `get_rotation`, `get_shopping_list`, `get_cook_log` | No |
+| `search_recipes`, `get_recipe`, `get_rotation`, `get_shopping_list`, `get_cook_log`, `get_recipe_nutrition`, `get_nutrition_profile`, `search_foods` | No |
 | `add_recipe`, `log_cook`, `create_shopping_list` | Adds a record |
 | `import_recipe` | Adds a draft. For a link you already have, it saves nothing and shows what it found |
-| `update_recipe`, `update_rotation`, `update_shopping_list` | Yes, and returns the record before and after |
+| `update_recipe`, `update_rotation`, `update_shopping_list`, `match_ingredient`, `set_regular_food`, `set_supplement` | Yes, and returns the record before and after |
 
 If connecting fails, check that `APP_URL` matches the domain exactly, and that both of these open without signing in:
 
 - `https://your-domain/.well-known/oauth-protected-resource/mcp`
 - `https://your-domain/.well-known/oauth-authorization-server/api/auth`
+
+## Food data
+
+Nutrition figures come from published food composition databases, stored in Postgres. No figure is ever written by an AI model.
+
+- **New Zealand FOODfiles 2024** is the main source. Its [terms of use](https://www.foodcomposition.co.nz/terms) allow free use if the data is unaltered and credited.
+- **USDA FoodData Central, SR Legacy** (public domain) is used for vitamin K only, because FOODfiles has it for 4% of foods.
+
+**The data files are not in this repository, and must not be added to it.** FOODfiles limits copying. `food-data/` is ignored by Git. To load the data:
+
+1. Download [FOODfiles 2024](https://www.foodcomposition.co.nz/foodfiles/) and the [SR Legacy CSV](https://fdc.nal.usda.gov/download-datasets/), and unpack both. On a Mac, `brew install msitools`, then `msiextract -C foodfiles foodfiles-2024-v1.msi`.
+2. `npm run food:pack -- <FOODfiles folder> <USDA folder>`
+3. Open Settings on the site, then **Food data**, and upload `food-data/food-data.json.gz`.
+
+Uploading again replaces the values and keeps each food's id. A food that a newer release drops is hidden from search but keeps its values.
+
+A nutrient with no row is missing, never zero. Each value also has a kind, taken from the source's own codes: `presumed_zero`, `below_detection`, `trace`, `partial` (calculated with an ingredient's value missing) or `uncertain` (the source has no confidence in it).
+
+### Matching ingredients
+
+Settings, then **Match ingredients**, lists every ingredient with a suggested food. Only the ones you confirm count towards nutrition. A choice is kept for every recipe. The canned form of an ingredient is matched separately from the fresh one.
+
+**Foods and weights** on a recipe shows each amount in grams and where the weight came from. Weights are used in this order: your own, FOODfiles, then USDA. These are guesses, and are marked as guesses: a can with no size is 400 g, a handful is half a cup, and a pinch with no weight is 1/16 teaspoon. An amount with no weight is listed as not counted, never as zero.
+
+### Nutrition per portion
+
+Each recipe shows nutrients per portion and which ingredients they mostly come from. For each ingredient: grams eaten ÷ 100 × the food's value × the share left after cooking.
+
+- **Coverage** is the lower of the share by weight and the share by number of ingredients. Below 80%, a figure is shown as "Not enough data". Values the source has no confidence in do not count.
+- **Salt.** While salt or another salty ingredient is not counted, sodium is "Not enough data". For salt, so is iodine.
+- **Cooking losses** come from FOODfiles' nutrient retention factors. Each food has a usual cooking method, marked as assumed, which you can change under **Foods and weights**. Where FOODfiles has no factor for a food cooked that way, the nearest one is used. Nothing is taken off where it publishes no loss, such as for protein, vitamin D and selenium.
+
+The sums are in `src/domain/nutrition.ts` and the cooking methods are in `src/domain/cooking.ts`. One recipe in `tests/food-data.test.ts` is checked against figures worked out by hand from the source files.
+
+The suggestion wording is in `src/domain/food-match.ts` and the weights are in `src/domain/food-weight.ts`.
+
+### Daily targets
+
+Settings, then **Nutrition targets**, takes your date of birth, sex and an optional protein target of your own. The **Daily targets** page then lists each official figure with its limit, its source and the date it was checked.
+
+The figures are the [Nutrient Reference Values for Australia and New Zealand](https://www.eatforhealth.gov.au/nutrient-reference-values), for adults who are not pregnant or breastfeeding. They are in the `nutrient_targets` table, filled in by `drizzle/0007_nutrient_targets.sql`. Iodine, selenium, sodium and vitamin B6 were revised in 2026 and use different age groups from the rest. To change a figure, check its source page, write a new migration and update `tests/targets.test.ts`.
+
+A limit is not always for everything you eat. Magnesium counts supplements only, vitamin A counts retinol only, folate counts folic acid only and niacin counts nicotinic acid only. Vitamin C has a suggested maximum, not an official limit. Sodium has an amount to stay under.
+
+### Regular foods and supplements
+
+Settings, then **Regular foods and supplements**, holds what you have besides your meal prep. Amounts are averaged over a week.
+
+- **Foods** use the same database and rules as recipe ingredients. A measure such as "1 cup" keeps the database's weight and food id beside it.
+- **Supplements** hold the amounts on the label. The form matters: folic acid counts for more than folate in food, and beta-carotene for less than retinol. These conversions are in `src/domain/supplements.ts`, copied from the Nutrient Reference Values pages.
+- **Limits** are checked against foods and supplements together, or supplements alone where the limit says so. If the label does not give the form, it is treated as the form the limit covers.
+- **One meal's share** is 33% of the day unless you change it. Recipe pages compare a portion with that share. Nothing is called likely low until you tick "This covers most of what I eat".
+
+"Stop counting this" keeps the entry, so you can count it again.
+
+### Nutrition page
+
+**Nutrition** shows an average day across this week or the whole rotation, as if you eat every portion. The rules are in `src/services/average-day.ts` and `src/domain/gaps.ts`.
+
+- **Before you tick "This covers most of what I eat"**, it compares an average meal with one meal's share and never says likely low.
+- **Likely low** is below the average need (EAR), or below the adequate intake (AI) where there is no EAR, which is marked as weaker evidence. Being under a target you set yourself is listed apart.
+- **Not enough data** is anything based on less than 80% of your food. A recipe with no ingredients lowers every figure's coverage.
+- **Suggestions** come from a fixed list of everyday foods in `src/domain/food-ideas.ts`, which holds only names, amounts and FOODfiles ids. The effect is worked out from the database. A food is left out if it would take you over a limit, or if you already eat it.
+- **Different plants** are named from each confirmed food in `src/domain/plants.ts`. There is no official way to count them.
+
+### Nutrition in Claude
+
+The nutrition tools give the same figures as the site, with their unit, target, coverage and source. Below 80% coverage a figure is left empty, not zero. Claude is told to use only these figures, never its own, and to ask before confirming a food match.
+
+`set_regular_food` and `set_supplement` change only what is given. They also say which limits an average day across the rotation is over. Cooking methods, your own weights, daily targets and "This covers most of what I eat" can only be changed on the site.
 
 ## How it fits together
 

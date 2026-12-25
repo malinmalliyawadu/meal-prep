@@ -5,11 +5,15 @@ import { redirect } from 'next/navigation';
 import { requireUser } from '@/lib/auth';
 import { disconnect } from '@/lib/connections';
 import { asTheme, THEME_COOKIE } from '@/lib/theme';
+import type { z } from 'zod';
 import { ServiceError } from '@/services/errors';
+import { saveRegularFood, saveSupplement, setDietSettings, setRegularFoodArchived, setSupplementArchived, type dietSettingsInput, type regularFoodInput, type supplementInput } from '@/services/diet';
 import { logCook, setCookArchived, updateCook, type CookChanges } from '@/services/cook-log';
+import { setIngredientMatch, setIngredientWeight, setLineSettings, type lineSettingsInput, type matchInput, type weightInput } from '@/services/ingredient-foods';
 import { readRecipeFromText, readRecipeFromUrl, type ImportedRecipe } from '@/services/import';
 import { addRecipe, getRecipe, setRecipeArchived, updateRecipe, type NewRecipe, type Recipe } from '@/services/recipes';
 import { updateRotation, type RotationChange } from '@/services/rotation';
+import { setNutritionProfile, type profileInput } from '@/services/targets';
 import { createShoppingList, updateShoppingList, type ListChanges, type NewList } from '@/services/shopping';
 
 export type ActionResult = { error: string } | undefined;
@@ -18,6 +22,9 @@ export type ActionResult = { error: string } | undefined;
 const FIELD_LABELS: Record<string, string> = {
   name: 'Name', sourceUrl: 'Link to the original', servings: 'Portions it makes', proteinPerPortion: 'Protein', tweaks: 'My tweaks',
   tags: 'Tags', ingredients: 'Ingredient', steps: 'Step', cookedOn: 'Date', rating: 'Rating', notes: 'Notes', portions: 'Portions',
+  quantity: 'Amount', measure: 'Measure', timesPerWeek: 'Times a week', doses: 'Nutrient', mealShare: 'Share for one meal',
+  dateOfBirth: 'Date of birth', sex: 'Sex', proteinTarget: 'Protein',
+  grams: 'Weight', shareEaten: 'Share eaten', foodId: 'Food', usdaFoodId: 'USDA food',
 };
 
 async function attempt<T>(work: () => Promise<T>): Promise<{ value: T } | { error: string }> {
@@ -116,5 +123,66 @@ export async function disconnectAction(clientId: string): Promise<ActionResult> 
 export async function setThemeAction(theme: string) {
   await requireUser();
   (await cookies()).set(THEME_COOKIE, asTheme(theme), { maxAge: 31_536_000, sameSite: 'lax', path: '/', httpOnly: true, secure: process.env.APP_URL?.startsWith('https:') });
+  revalidatePath('/', 'layout');
+}
+
+export async function saveMatchAction(input: z.input<typeof matchInput>, goTo?: { recipeId: string } | 'matches'): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => setIngredientMatch(input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+  if (goTo) redirect(goTo === 'matches' ? '/foods/match' : `/recipes/${goTo.recipeId}/amounts`);
+}
+
+export async function saveWeightAction(input: z.input<typeof weightInput>): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => setIngredientWeight(input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+}
+
+export async function saveLineSettingsAction(recipeId: string, lineId: string, input: z.input<typeof lineSettingsInput>): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => setLineSettings(recipeId, lineId, input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+}
+
+export async function saveNutritionProfileAction(input: z.input<typeof profileInput>): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => setNutritionProfile(input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+}
+
+export async function saveRegularFoodAction(id: string | null, input: z.input<typeof regularFoodInput>): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => saveRegularFood(id, input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+  redirect('/diet');
+}
+
+export async function saveSupplementAction(id: string | null, input: z.input<typeof supplementInput>): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => saveSupplement(id, input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+  redirect('/diet');
+}
+
+/** Stops counting a regular food or supplement, or counts it again. */
+export async function stopCountingAction(what: 'food' | 'supplement', id: string, stopped: boolean): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt<unknown>(() => (what === 'food' ? setRegularFoodArchived(id, stopped) : setSupplementArchived(id, stopped)));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+  redirect('/diet');
+}
+
+export async function saveDietSettingsAction(input: z.input<typeof dietSettingsInput>): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => setDietSettings(input));
+  if ('error' in result) return result;
   revalidatePath('/', 'layout');
 }

@@ -1,9 +1,16 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { todayInNz } from '../src/domain/dates';
+import type { FoodPack } from '../src/domain/food-files';
+import { NUTRIENTS, type Nutrient } from '../src/domain/nutrients';
 import { fetchPage } from '../src/lib/fetch-page';
 import { serveMcp } from '../src/mcp/endpoint';
+import { setDietSettings } from '../src/services/diet';
+import { importFoodData } from '../src/services/foods';
 import { addRecipe, updateRecipe } from '../src/services/recipes';
 import { updateRotation } from '../src/services/rotation';
+import { setNutritionProfile } from '../src/services/targets';
 import { connect, RESOURCE, testAuth } from './claude';
 import { emptyDatabase } from './helpers';
 
@@ -46,9 +53,9 @@ describe('the tool list', () => {
     const { tools } = await client.listTools();
     const reads = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name).sort();
     const writes = tools.filter((tool) => tool.annotations?.readOnlyHint === false).map((tool) => tool.name).sort();
-    expect(reads).toEqual(['get_cook_log', 'get_recipe', 'get_rotation', 'get_shopping_list', 'search_recipes']);
-    expect(writes).toEqual(['add_recipe', 'create_shopping_list', 'import_recipe', 'log_cook', 'update_recipe', 'update_rotation', 'update_shopping_list']);
-    expect(tools).toHaveLength(12);
+    expect(reads).toEqual(['get_cook_log', 'get_nutrition_profile', 'get_recipe', 'get_recipe_nutrition', 'get_rotation', 'get_shopping_list', 'search_foods', 'search_recipes']);
+    expect(writes).toEqual(['add_recipe', 'create_shopping_list', 'import_recipe', 'log_cook', 'match_ingredient', 'set_regular_food', 'set_supplement', 'update_recipe', 'update_rotation', 'update_shopping_list']);
+    expect(tools).toHaveLength(18);
     for (const tool of tools) {
       expect(tool.title).toBeTruthy();
       expect(tool.description).toBeTruthy();
@@ -161,6 +168,112 @@ describe('shopping lists', () => {
     expect((await call('update_shopping_list', { listId: list.id })).text).toMatch(/Say what to change/);
     await updateRecipe(id, { ingredients: [] });
     expect((await call('create_shopping_list', { batches: [{ recipeId: id }] })).text).toMatch(/no ingredients/);
+  });
+});
+
+describe('nutrition', () => {
+  // Made-up values. Rice is 700 g for 4 portions: 3.5 mg iron. Tomatoes are 800 g: 80 mg vitamin C.
+  const every = Object.keys(NUTRIENTS) as Nutrient[];
+  const food = (id: string, name: string, group: string, values: Partial<Record<Nutrient, string>>, missing: Nutrient[] = []) => ({
+    id, name, otherNames: '', group, ediblePercent: '100', measures: id === 'M1' ? [{ label: '1 cup', grams: '250', density: null }] : [],
+    values: every.filter((nutrient) => !missing.includes(nutrient)).map((nutrient) => ({ nutrient, amount: values[nutrient] ?? '0', unit: NUTRIENTS[nutrient].unit, kind: 'value' as const, code: '' })),
+  });
+  const usda = { ...food('U1', 'Milk, whole, 3.25% milkfat, with added vitamin D', 'Dairy and Egg Products', {}), measures: [{ label: '1 fl oz', grams: '30', density: null }], values: [{ nutrient: 'vitamin_k' as const, amount: '4', unit: NUTRIENTS.vitamin_k.unit, kind: 'value' as const, code: '' }] };
+  const pack: FoodPack = { format: 1, sources: [
+    { source: 'nzfcd', release: 'one', retention: [], foods: [food('R1', 'Rice, white, raw', 'Cereals', { iron: '0.5' }), food('T1', 'Tomato, red, raw', 'Vegetables and pulses', { vitamin_c: '10' }, ['selenium']), food('M1', 'Milk, plain', 'Dairy', { calcium: '120' }, ['vitamin_k'])] },
+    { source: 'usda_sr', release: 'one', retention: [], foods: [usda] }] };
+  const profile = () => setNutritionProfile({ dateOfBirth: `${Number(todayInNz().slice(0, 4)) - 35}-01-01`, sex: 'female' });
+  type Row = { nutrient: string; [key: string]: unknown };
+  const row = (result: { nutrients: Row[] }, nutrient: string) => result.nutrients.find((item) => item.nutrient === nutrient)!;
+  let recipeId: string;
+  beforeEach(async () => {
+    await importFoodData(gzipSync(JSON.stringify(pack)));
+    recipeId = (await addRecipe({ name: 'Red rice', servings: 4, proteinPerPortion: 20, ingredients: [{ name: 'White rice', quantity: 700, unit: 'g' }, { name: 'Tomatoes', quantity: 800, unit: 'g' }] })).id;
+  });
+  const matchAll = async () => {
+    for (const { ingredientId, canned, match } of (await ok('get_recipe_nutrition', { recipeId })).ingredients) await ok('match_ingredient', { ingredientId, canned, foodId: match.food.foodId });
+  };
+
+  it('gives no figures until matches are confirmed, then gives units, targets, coverage and sources', async () => {
+    await profile();
+    const before = await ok('get_recipe_nutrition', { recipeId });
+    expect(row(before, 'iron')).toMatchObject({ amount: null, coveragePercent: 0, status: 'not_enough_data' });
+    expect(before.ingredients[0]).toMatchObject({ name: 'White rice', counted: false, match: { status: 'suggested', food: { sourceFoodId: 'R1' } } });
+    const { ingredientId, match } = before.ingredients[0];
+    const change = await ok('match_ingredient', { ingredientId, foodId: match.food.foodId });
+    expect([change.before.status, change.after.status, change.usedIn]).toEqual(['suggested', 'confirmed', [expect.objectContaining({ recipe: 'Red rice', gramsEatenInBatch: 700 })]]);
+    await matchAll();
+    const after = await ok('get_recipe_nutrition', { recipeId });
+    // 3.5 mg over 4 portions, against 33% of 18 mg.
+    expect(row(after, 'iron')).toMatchObject({ unit: 'mg', amount: 0.875, coveragePercent: 100, oneMealsShare: 5.94, percentOfOneMealsShare: 14, mainlyFrom: [{ name: 'White rice', percent: 100, sources: ['FOODfiles R1'] }], dailyTarget: { official: 18, averageNeed: 8, source: expect.stringContaining('eatforhealth.gov.au') } });
+    // The source has no selenium for tomato, so there is no figure and no zero.
+    expect(row(after, 'selenium')).toMatchObject({ amount: null, status: 'not_enough_data' });
+    expect(after).toMatchObject({ proteinEnteredByHand: 20, caution: expect.stringMatching(/not a diagnosis/), sources: { FOODfiles: expect.stringContaining('New Zealand Food Composition Database') } });
+    expect(JSON.stringify(after)).not.toMatch(/likely_low/);
+  });
+  it('get_nutrition_profile only says likely low once the rest of the diet is there', async () => {
+    await profile();
+    await matchAll();
+    await updateRotation({ action: 'set_order', slots: [{ recipeId, portions: 4 }], thisWeek: 1 });
+    const meal = await ok('get_nutrition_profile');
+    expect(meal).toMatchObject({ basis: 'average_meal', mealSharePercent: 33, coveragePercent: 100 });
+    expect(JSON.stringify(meal)).not.toMatch(/likely_low/);
+    await setDietSettings({ coversMost: true });
+    await ok('set_supplement', { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 5, unit: 'mg' }] });
+    const day = await ok('get_nutrition_profile', { period: 'rotation' });
+    // 3.5 mg over 7 days, plus 5 mg.
+    expect(row(day, 'iron')).toMatchObject({ status: 'likely_low', fromFood: 0.5, fromSupplements: 5, amount: 5.5, percentOfDailyTarget: 30, coveragePercent: 100 });
+    expect(day).toMatchObject({ basis: 'average_day', supplements: [{ name: 'Iron', counting: true }], differentPlantsPerWeek: { plants: ['tomato'] }, foodsUsed: [{ name: 'White rice', sourceFoodId: 'R1' }, { name: 'Tomatoes', sourceFoodId: 'T1' }] });
+    expect(day.nutrients[0].status).toBe('likely_low');
+  });
+  it('says so when there are no targets', async () => {
+    expect(await ok('get_nutrition_profile')).toMatchObject({ targets: expect.stringMatching(/Settings/), nutrients: [] });
+    expect(await ok('get_recipe_nutrition', { recipeId })).toMatchObject({ targets: expect.stringMatching(/Settings/) });
+    expect(await ok('set_supplement', { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 50, unit: 'mg' }] })).toMatchObject({ aboveLimit: [], limitsNotChecked: expect.stringMatching(/Settings/) });
+  });
+  it('search_foods shows measures, sources and missing values', async () => {
+    const { foods: [milk] } = await ok('search_foods', { query: 'milk', nutrients: ['calcium', 'vitamin_k'] });
+    expect(milk).toMatchObject({ name: 'Milk, plain', sourceFoodId: 'M1', usdaFood: { sourceFoodId: 'U1' }, measures: [{ measure: '1 cup', grams: 250 }, { measure: '1 fl oz', grams: 30 }], per100g: [{ nutrient: 'calcium', amount: 120, unit: 'mg' }, { nutrient: 'vitamin_k', amount: null }] });
+    expect(await ok('search_foods', { query: 'zzz' })).toMatchObject({ foods: [], note: expect.stringMatching(/Nothing found/) });
+  });
+  it('set_regular_food adds, changes only what is given, stops and restarts', async () => {
+    const { foods: [milk] } = await ok('search_foods', { query: 'milk' });
+    const { before, after } = await ok('set_regular_food', { foodId: milk.foodId, usdaFoodId: milk.usdaFood.foodId, quantity: 2, measure: '1 cup', timesPerWeek: 7 });
+    expect([before, after]).toMatchObject([null, { grams: 500, timesPerWeek: 7, counting: true }]);
+    const { regularFoodId } = after;
+    expect((await ok('set_regular_food', { regularFoodId, timesPerWeek: 3 })).after).toEqual({ ...after, timesPerWeek: 3 });
+    expect(await call('set_regular_food', { regularFoodId, measure: null })).toMatchObject({ failed: true, text: expect.stringMatching(/new amount/) });
+    expect((await ok('set_regular_food', { regularFoodId, measure: null, quantity: 200 })).after).toMatchObject({ grams: 200, measure: 'g', usdaFood: { sourceFoodId: 'U1' } });
+    expect((await ok('set_regular_food', { regularFoodId, counting: false })).after.counting).toBe(false);
+    expect((await ok('get_nutrition_profile')).notCountedNow.regularFoods).toMatchObject([{ regularFoodId, grams: 200 }]);
+    expect((await ok('set_regular_food', { regularFoodId, counting: true })).after.counting).toBe(true);
+  });
+  it('set_supplement changes only what is given, and passes on a limit', async () => {
+    await profile();
+    const { after, aboveLimit } = await ok('set_supplement', { name: 'Magnesium', timesPerWeek: 7, doses: [{ nutrient: 'magnesium', amount: 400, unit: 'mg' }] });
+    expect(aboveLimit).toMatchObject([{ nutrient: 'magnesium', total: 400, limit: 350, unit: 'mg', source: expect.stringContaining('magnesium') }]);
+    const changed = await ok('set_supplement', { supplementId: after.supplementId, timesPerWeek: 3 });
+    expect(changed).toMatchObject({ before: { timesPerWeek: 7 }, after: { name: 'Magnesium', timesPerWeek: 3, doses: after.doses }, aboveLimit: [] });
+    expect((await ok('set_supplement', { supplementId: after.supplementId, counting: false })).after.counting).toBe(false);
+  });
+  it('undoes the change when the limit check fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const targets = await import('../src/services/targets');
+    vi.spyOn(targets, 'getMyTargets').mockRejectedValue(new Error('down'));
+    expect(await call('set_supplement', { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 5, unit: 'mg' }] })).toMatchObject({ failed: true, text: expect.stringMatching(/nothing was changed/) });
+    vi.restoreAllMocks();
+    expect((await ok('get_nutrition_profile')).supplements).toEqual([]);
+  });
+  it('refuses made-up ids, the wrong form, USDA main foods, IU for iron and empty changes', async () => {
+    const [{ ingredientId, match }] = (await ok('get_recipe_nutrition', { recipeId })).ingredients;
+    const { foods: [milk] } = await ok('search_foods', { query: 'milk' });
+    for (const [name, args, message] of [
+      ['get_recipe_nutrition', { recipeId: 'made-up' }, /does not exist/], ['match_ingredient', { ingredientId: nobody, foodId: match.food.foodId }, /does not exist/], ['match_ingredient', { ingredientId, foodId: nobody }, /does not exist/],
+      ['match_ingredient', { ingredientId, canned: true, foodId: match.food.foodId }, /Set canned to false/], ['match_ingredient', { ingredientId, foodId: milk.usdaFood.foodId }, /New Zealand database/],
+      ['set_regular_food', { regularFoodId: nobody, quantity: 1 }, /does not exist/], ['set_regular_food', {}, /to add a food/], ['set_regular_food', { foodId: milk.foodId, quantity: 1 }, /timesPerWeek/], ['set_regular_food', { foodId: milk.foodId, quantity: 1, measure: '1 bucket', timesPerWeek: 1 }, /no weight/],
+      ['set_supplement', { supplementId: nobody }, /Say what to change/], ['set_supplement', { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 5, unit: 'IU' }] }, /IU/],
+    ] as const) expect(await call(name, args), name).toMatchObject({ failed: true, text: expect.stringMatching(message) });
+    expect(await ok('get_nutrition_profile')).toMatchObject({ regularFoods: [], supplements: [] });
   });
 });
 

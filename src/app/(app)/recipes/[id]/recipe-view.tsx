@@ -1,7 +1,7 @@
 'use client';
 import { ArrowLeft, ChefHat, ExternalLink, Minus, NotebookPen, Pencil, Plus } from 'lucide-react';
 import Link from 'next/link';
-import { useState, ViewTransition } from 'react';
+import { useState, ViewTransition, type ReactNode } from 'react';
 import { CookEntries } from '@/components/cook-entries';
 import { Container } from '@/components/containers';
 import { IngredientList } from '@/components/ingredient-list';
@@ -14,7 +14,7 @@ import type { Recipe } from '@/services/recipes';
 import { ApproveButton } from './approve-button';
 import { ArchiveButton } from './archive-button';
 
-export function RecipeView({ recipe, cooks, startPortions }: { recipe: Recipe; cooks: Cook[]; startPortions: number }) {
+export function RecipeView({ recipe, cooks, startPortions, nutrition }: { recipe: Recipe; nutrition: ReactNode; cooks: Cook[]; startPortions: number }) {
   const [portions, setPortions] = useState(startPortions);
   const change = (next: number) => {
     const safe = Math.min(MAX_PORTIONS, Math.max(1, next));
@@ -62,12 +62,14 @@ export function RecipeView({ recipe, cooks, startPortions }: { recipe: Recipe; c
               <Link className="text-link" href={edit}>Type them in</Link>
             </div>
           )}
+          {recipe.ingredients.length > 0 && <Link className="text-link" href={`/recipes/${recipe.id}/amounts`}>Foods and weights</Link>}
           {protein && <p className="protein"><strong>About {Math.round(recipe.proteinPerPortion!)} g protein a portion (estimate).</strong> {protein}.</p>}
         </section>
         <section className="recipe-main">
           {recipe.tweaks && <div className="tweaks"><h2>My tweaks</h2><p>{recipe.tweaks}</p></div>}
           <h2>Method</h2>
           {recipe.steps.length ? <ol className="steps">{recipe.steps.map((step, i) => <li key={i}>{step}</li>)}</ol> : <p className="muted">No steps yet.</p>}
+          {nutrition}
           <div className="recipe-log" id="cook-log">
             <h2>Cook log</h2>
             <CookEntries cooks={cooks} />

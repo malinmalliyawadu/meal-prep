@@ -29,6 +29,41 @@
       "when": 1798174617505,
       "tag": "0003_claude_connection",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798178012682,
+      "tag": "0004_food_data",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798179824436,
+      "tag": "0005_ingredient_matching",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798189051904,
+      "tag": "0006_cooking_method",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798190130892,
+      "tag": "0007_nutrient_targets",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798190564914,
+      "tag": "0008_regular_foods",
+      "breakpoints": true
     }
   ]
 }

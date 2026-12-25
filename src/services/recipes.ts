@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getDb, type Executor } from '../db';
 import { ingredients, recipeIngredients, recipes, recipeSteps } from '../db/schema';
 import { AISLES, COLOUR_KEYS, RECIPE_STATUSES } from '../domain/constants';
+import { saysOptional } from '../domain/food-match';
 import { matchKey, toNzName } from '../domain/ingredient-names';
 import { INPUT_UNITS, toMetric } from '../domain/units';
 import { cookStatsQuery, getCookStats } from './cook-log';
@@ -136,13 +137,21 @@ async function saveSteps(tx: Executor, recipeId: string, steps: string[]) {
 }
 
 async function saveIngredients(tx: Executor, recipeId: string, lines: z.output<typeof ingredientInput>[]) {
+  const old = await tx.select().from(recipeIngredients).where(eq(recipeIngredients.recipeId, recipeId)).orderBy(asc(recipeIngredients.position));
   await tx.delete(recipeIngredients).where(eq(recipeIngredients.recipeId, recipeId));
   if (!lines.length) return;
   const ids = await findOrCreateIngredients(tx, lines);
-  await tx.insert(recipeIngredients).values(lines.map((line, position) => ({
-    recipeId, position, ingredientId: ids[position]!, note: line.note ?? '', originalText: line.originalText ?? null,
-    ...toMetric(line.quantity ?? null, line.unit ?? null),
-  })));
+  await tx.insert(recipeIngredients).values(lines.map((line, position) => {
+    const ingredientId = ids[position]!;
+    const next = { recipeId, position, ingredientId, note: line.note ?? '', originalText: line.originalText ?? null, ...toMetric(line.quantity ?? null, line.unit ?? null) };
+    const optional = saysOptional(line.name, next.note, next.originalText);
+    // Saving a recipe rewrites its lines. The same ingredient keeps its id and its nutrition settings.
+    const index = old.findIndex((row) => row.ingredientId === ingredientId);
+    if (index < 0) return { ...next, optional };
+    const [kept] = old.splice(index, 1);
+    const said = saysOptional(kept!.note, kept!.originalText);
+    return { ...next, id: kept!.id, optional: said === optional ? kept!.optional : optional, includeOptional: kept!.includeOptional, shareEaten: kept!.shareEaten, cookingMethod: kept!.cookingMethod };
+  }));
 }
 
 /** Returns one ingredient id per line. An aisle or staple flag given here updates that ingredient everywhere. */

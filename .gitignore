@@ -8,3 +8,4 @@ next-env.d.ts
 .DS_Store
 .impeccable
 dist-scripts
+/food-data
