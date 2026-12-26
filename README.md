@@ -31,6 +31,8 @@ Each deploy runs new migrations before the app starts. If one fails, the app doe
 
 Turn on scheduled backups for the Postgres resource. All your data is there.
 
+**Before the deploy that adds batches, take a backup.** `drizzle/0010_meal_batches.sql` only adds tables. `drizzle/0011_rotation_without_weeks.sql` keeps the rotation order, starting from this week's recipe, or the one after if you have cooked or swapped it. It then removes week dates, week skips and swaps, and the prepped meals per day setting. Those can only come back from a backup. Everything else is kept. Past cooks do not become batches, so add what is in your fridge under **Batches**, then **Add leftovers**.
+
 ### Reset your password
 
 Set a new `OWNER_PASSWORD`, redeploy, then run this in the container's terminal. It also signs out every device and disconnects Claude.
@@ -59,10 +61,11 @@ To end access, open Settings on the site and choose **Disconnect**. It works at 
 
 | Tool | Changes data |
 |---|---|
-| `search_recipes`, `get_recipe`, `get_rotation`, `get_shopping_list`, `get_cook_log`, `get_recipe_nutrition`, `get_nutrition_profile`, `search_foods` | No |
-| `add_recipe`, `log_cook`, `create_shopping_list` | Adds a record |
+| `search_recipes`, `get_recipe`, `get_rotation`, `list_batches`, `get_shopping_list`, `get_cook_log`, `get_recipe_nutrition`, `get_nutrition_profile`, `search_foods` | No |
+| `add_recipe`, `create_shopping_list`, `add_batch` | Adds a record |
+| `log_cook` | Adds a cook and its batch. The same recipe on the same date returns the first one and adds nothing |
 | `import_recipe` | Adds a draft. For a link you already have, it saves nothing and shows what it found |
-| `update_recipe`, `update_rotation`, `update_shopping_list`, `match_ingredient`, `set_regular_food`, `set_supplement` | Yes, and returns the record before and after |
+| `update_recipe`, `update_rotation`, `set_meal_batch`, `mark_meal`, `correct_portions`, `update_shopping_list`, `match_ingredient`, `set_regular_food`, `set_supplement` | Yes, and returns the record before and after |
 
 If connecting fails, check that `APP_URL` matches the domain exactly, and that both of these open without signing in:
 
@@ -125,11 +128,11 @@ Settings, then **Regular foods and supplements**, holds what you have besides yo
 
 ### Nutrition page
 
-**Nutrition** shows an average day across this week or the whole rotation, as if you eat every portion. The rules are in `src/services/average-day.ts` and `src/domain/gaps.ts`.
+**Nutrition** shows an average day across this week or the whole rotation. This week is the average of its seven days. Each day is the actual lunch and dinner portions, or the planned ones for meals still to come, plus an average day of regular foods and supplements. Days with a planned meal are labelled. Choose a day to see it alone. The whole rotation counts two portions a day. The rules are in `src/services/average-day.ts` and `src/domain/gaps.ts`.
 
 - **Before you tick "This covers most of what I eat"**, it compares an average meal with one meal's share and never says likely low.
 - **Likely low** is below the average need (EAR), or below the adequate intake (AI) where there is no EAR, which is marked as weaker evidence. Being under a target you set yourself is listed apart.
-- **Not enough data** is anything based on less than 80% of your food. A recipe with no ingredients lowers every figure's coverage.
+- **Not enough data** is anything based on less than 80% of your food. A recipe with no ingredients lowers every figure's coverage, and so does a meal that was skipped, not recorded or has no batch. They are missing, not zero.
 - **Suggestions** come from a fixed list of everyday foods in `src/domain/food-ideas.ts`, which holds only names, amounts and FOODfiles ids. The effect is worked out from the database. A food is left out if it would take you over a limit, or if you already eat it.
 - **Different plants** are named from each confirmed food in `src/domain/plants.ts`. There is no official way to count them.
 
@@ -156,9 +159,18 @@ Import reads the schema.org recipe data that most recipe sites publish. On the s
 - **Aisles and pantry staples** are guesses for new ingredients. Ones you have used before keep your settings.
 - **Safety:** pages are fetched over HTTPS only, from public addresses only. The address is checked and then used for the connection, and each redirect is checked again. There are limits on time (15 seconds) and size (5 MB).
 
-## How the rotation counts weeks
+## How batches and meals work
 
-`rotation_state` says which place in the order falls on which Monday, and every later week is counted from there. Skipping a week holds the order back by one. A swap belongs to its date and never moves the order. Saving a new order restarts the count from the current batch, so this week never changes by surprise. A recipe in the rotation, or in an upcoming swap, cannot be archived or turned back into a draft until you take it out.
+The rules are in `src/services/batches.ts` and `src/domain/meals.ts`.
+
+- **Portions left** is never stored. It is the portions made, less the meals eaten from the batch, plus or minus your corrections. Correcting a past day corrects the count.
+- **Each meal** has a current batch and an optional next one. When the current batch runs out, the next takes over. If lunch and dinner share the last portion, lunch gets it.
+- **A day that passes without a mark counts as eaten**, and shows as "Assumed eaten". Nothing runs at midnight: past days are worked out when you look, and saved with your next change.
+- **Switch** changes a meal from now on. **Just today** swaps one meal and leaves the plan alone. **Skip** uses no portion.
+- **The day to cook** is the first day your batches cannot cover, counting ones you have not chosen yet. If lunch is the gap, it is the day before.
+- **The rotation** is the order to cook in. Cooking or skipping a recipe moves it to the back. Filling in an older cook, or adding leftovers, does not.
+
+A recipe in the rotation cannot be archived or turned back into a draft until you take it out.
 
 ## How shopping lists add up
 
@@ -168,9 +180,9 @@ Ticks save on the phone first and are sent when there is signal. The page must a
 
 ## Decisions
 
-- A weekly batch is one recipe. Weeks start on Monday, NZ time.
-- Skipping a week pushes that batch to the next week.
-- Reordering the rotation never changes this week's batch.
+- Lunch and dinner are one portion each, every day, from any batch. Days change at midnight, NZ time.
+- The rotation is not tied to dates.
+- The same recipe on the same date is one cook. For a double batch, change its portions.
 - A recipe under 35 g protein shows the gap. Nothing is changed for you.
 - `import_recipe` saves a draft. Drafts stay out of the rotation and shopping lists until approved.
 - Grams and millilitres of the same item stay on separate shopping lines.

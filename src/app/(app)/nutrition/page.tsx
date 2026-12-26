@@ -1,11 +1,14 @@
-import { SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, SlidersHorizontal } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { Tabs } from '@/components/tabs';
+import { addDays, formatDay, todayInNz } from '@/domain/dates';
 import type { GapStatus } from '@/domain/gaps';
+import { MEAL_LABELS } from '@/domain/meals';
 import { requireUser } from '@/lib/auth';
 import { describeOver } from '@/lib/diet-text';
+import { mealStatus } from '@/lib/meal-text';
 import { describeGain, describeIdea, NUTRIENT_CAUTIONS, showAmount, showContributors, showCoverage, showNumber, showPercent } from '@/lib/nutrition-text';
 import { getAverageDay, type AverageDay } from '@/services/average-day';
 import { detailId, Glance } from './glance';
@@ -53,16 +56,36 @@ function Gaps({ rows, day }: { rows: Row[]; day: AverageDay }) {
     </dl>
   );
 }
+/** The seven days behind the average, with the ones still to come labelled. */
+function Days({ days }: { days: AverageDay['days'] }) {
+  return (
+    <ul className="foods">
+      {days.map(({ date, planned, meals, protein }) => (
+        <li key={date}>
+          <div className="amount-row"><Link href={`/nutrition?date=${date}`}>{formatDay(date)}</Link>{planned && <span className="planned">Planned</span>}</div>
+          <MealLines meals={meals} planned={planned} />
+          <small>{protein === null ? 'Protein: not enough data' : `${showAmount(protein, 'g')} protein`}</small>
+        </li>
+      ))}
+    </ul>
+  );
+}
+const MealLines = ({ meals, planned }: { meals: AverageDay['days'][number]['meals']; planned: boolean }) => meals.map((item) => (
+  <small key={item.meal}>{MEAL_LABELS[item.meal]}: {item.batch ? `${item.batch.recipe.name}${item.status === 'assumed' || (planned && item.status !== 'planned') ? ` (${mealStatus(item).toLowerCase()})` : ''}` : mealStatus(item).toLowerCase()}</small>
+));
 const Fold = ({ title, children }: { title: string; children: ReactNode }) => <details><summary>{title}</summary>{children}</details>;
 
 export default async function NutritionPage({ searchParams }: PageProps<'/nutrition'>) {
   await requireUser();
-  const period = (await searchParams).period === 'rotation' ? 'rotation' : 'week';
+  const params = await searchParams;
+  const date = typeof params.date === 'string' && /^\d{4}-\d\d-\d\d$/.test(params.date) && !Number.isNaN(Date.parse(params.date)) ? params.date : null;
+  if (date) return <OneDay date={date} />;
+  const period = params.period === 'rotation' ? 'rotation' : 'week';
   const day = await getAverageDay({ period });
   const daily = day.basis === 'day';
   const lacking = day.gaps.filter(({ status }) => status === 'not_enough_data');
   const nothing = day.batches.length === 0 && !(daily && day.regular.foods > 0);
-  const name = day.batches[0]?.name;
+  const { unknownMeals } = day;
   return (
     <main className="page tabbed">
       <header className="masthead">
@@ -74,12 +97,13 @@ export default async function NutritionPage({ searchParams }: PageProps<'/nutrit
         <Link href="/nutrition?period=rotation" aria-current={period === 'rotation' ? 'page' : undefined}>Whole rotation</Link>
       </nav>
       <section className="nutrition">
-        {nothing ? <p>{period === 'week' ? 'There’s no batch this week.' : 'There are no recipes in your rotation yet.'} {period === 'week' ? <Link href="/nutrition?period=rotation">See the whole rotation</Link> : <Link href="/rotation">Set up the rotation</Link>}</p> : (
-          <p>{daily ? 'An average day' : 'An average meal'} {period === 'week' ? (name ? `this week, with ${name}` : 'this week, with no batch') : `across your ${day.weeks}-week rotation`}.{daily && ` It counts ${day.batches.length ? 'your prepped meals, plus ' : ''}${day.regular.foods} regular ${day.regular.foods === 1 ? 'food' : 'foods'} and ${day.regular.supplements} ${day.regular.supplements === 1 ? 'supplement' : 'supplements'}.`}</p>
+        {nothing ? <p>{period === 'week' ? <>There are no meals from a batch this week. <Link href="/batches/new">Add leftovers</Link> or log a cook.</> : <>There are no recipes in your rotation yet. <Link href="/rotation">Set up the rotation</Link></>}</p> : (
+          <p>{period === 'week' ? (daily ? 'The average of this week’s seven days, using planned meals for days still to come.' : 'An average meal this week, using planned meals for days still to come.') : daily ? 'An average day across your rotation, at two portions a day.' : 'An average meal across your rotation.'}{daily && ` It adds ${day.regular.foods} regular ${day.regular.foods === 1 ? 'food' : 'foods'} and ${day.regular.supplements} ${day.regular.supplements === 1 ? 'supplement' : 'supplements'}.`}</p>
         )}
-        {day.who && <p>Prepped meals per day: <strong>{day.mealsPerDay}</strong>. <Link href="/diet#meals">Change</Link></p>}
+        {unknownMeals > 0 && !nothing && <p>{unknownMeals} of 14 meals {unknownMeals === 1 ? 'is' : 'are'} unknown. {daily ? 'They count as missing, not zero.' : 'They’re left out.'} <Link href="/">Fill in a day</Link></p>}
       </section>
       {!nothing && <Glance day={day} />}
+      {period === 'week' && <section className="nutrition"><h2>Day by day</h2><Days days={day.days} /></section>}
       {(!nothing || !day.who || !daily) && <section className="nutrition">
         {!nothing && (
           <>
@@ -113,8 +137,8 @@ export default async function NutritionPage({ searchParams }: PageProps<'/nutrit
           <Fold title={day.who ? 'No daily target' : 'Amounts'}>
             <dl className="nutrients">{day.others.map((row) => <div key={row.key}><dt>{row.label}</dt><dd className={row.enough ? 'nutrient-amount' : 'nutrient-amount muted'}>{row.enough ? showAmount(row.amount!, row.unit) : 'Not enough data'}</dd><dd className="nutrient-note">Based on {showCoverage(row.coverage)} of {daily ? 'your food' : 'the ingredients'}.</dd></div>)}</dl>
           </Fold>
-          <Fold title={`Different plants: ${showNumber(day.plants.perWeek)} a week`}>
-            {day.plants.names.length > 0 && <p>{day.plants.names.join(', ').replace(/^./, (first) => first.toUpperCase())}.</p>}
+          <Fold title={`Different plants: ${day.plants.length}`}>
+            {day.plants.length > 0 && <p>{day.plants.join(', ').replace(/^./, (first) => first.toUpperCase())}.</p>}
             <p>Fruit, vegetables, pulses, nuts, seeds and wholegrains you have confirmed. Herbs, spices, oils and juices aren’t counted. There’s no official target.</p>
           </Fold>
           <Fold title="Where this comes from">
@@ -123,6 +147,38 @@ export default async function NutritionPage({ searchParams }: PageProps<'/nutrit
           </Fold>
         </section>
       )}
+      <Tabs current="/nutrition" />
+    </main>
+  );
+}
+
+/** One day on its own. It says nothing about being low, because one day cannot show that. */
+async function OneDay({ date }: { date: string }) {
+  const day = await getAverageDay({ date });
+  const [own] = day.days;
+  const known = day.gaps.filter(({ status }) => status !== 'not_enough_data');
+  const lacking = [...day.gaps.filter(({ status }) => status === 'not_enough_data').map(({ label }) => label), ...day.others.filter(({ enough }) => !enough).map(({ label }) => label)];
+  return (
+    <main className="page tabbed">
+      <header className="masthead">
+        <h1>{formatDay(date)}</h1>
+        <Link className="icon-button" href="/nutrition" aria-label="Back to the week"><ArrowLeft aria-hidden /></Link>
+      </header>
+      <section className="nutrition">
+        <div className="foods">
+          {own!.planned && <p className="planned-day"><span className="planned">Planned</span></p>}
+          <MealLines meals={own!.meals} planned={own!.planned} />
+        </div>
+        <p>{day.regular.foods + day.regular.supplements > 0 ? 'These portions, plus an average day of your regular foods and supplements.' : 'These portions only. You have no regular foods or supplements yet.'} Based on {showCoverage(day.coverage)} of your food. One day can’t show if you’re low in something.</p>
+        {date <= addDays(todayInNz(), 60) && <p><Link href={`/days/${date}`}>Correct this day</Link></p>}
+      </section>
+      <section className="nutrition">
+        <dl className="nutrients">
+          {known.map((row) => <div key={row.key}><dt>{row.label}</dt><dd className="nutrient-amount">{showAmount(row.total, row.unit)}</dd><dd className="nutrient-note">{showPercent(row.percent)} of {row.most ? 'the most to have in a day' : 'your daily target'}.{showContributors(row.from) && ` ${showContributors(row.from)}.`}</dd></div>)}
+          {day.others.filter(({ enough }) => enough).map((row) => <div key={row.key}><dt>{row.label}</dt><dd className="nutrient-amount">{showAmount(row.amount!, row.unit)}</dd></div>)}
+        </dl>
+        {lacking.length > 0 && <p><strong>Not enough data:</strong> {lacking.join(', ')}.</p>}
+      </section>
       <Tabs current="/nutrition" />
     </main>
   );

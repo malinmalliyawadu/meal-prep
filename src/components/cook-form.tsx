@@ -2,16 +2,18 @@
 import { X } from 'lucide-react';
 import Link from 'next/link';
 import { useState, useTransition, type FormEvent } from 'react';
-import { saveCookAction } from '@/app/actions';
+import { logCookAction, saveCookAction } from '@/app/actions';
 import { DEFAULT_PORTIONS, MAX_PORTIONS, RATINGS, type Colour, type Rating } from '@/domain/constants';
 import { RATING_LABELS } from '@/domain/cooks';
 import { dishStyle } from '@/lib/dish-style';
 import type { Cook } from '@/services/cook-log';
+import { problemWith } from '@/lib/run-action';
 import { RATING_ICONS } from './rating';
+import { readUseFor, UseForFields, type CurrentBatches } from './use-for';
 
-type Props = { recipe: { id: string; name: string; colour: Colour }; cook: Cook | null; today: string; portions?: number };
+type Props = { recipe: { id: string; name: string; colour: Colour }; cook: Cook | null; today: string; portions?: number; current?: CurrentBatches };
 
-export function CookForm({ recipe, cook, today, portions = DEFAULT_PORTIONS }: Props) {
+export function CookForm({ recipe, cook, today, portions = DEFAULT_PORTIONS, current }: Props) {
   const [rating, setRating] = useState<Rating | null>(cook?.rating ?? null);
   const [error, setError] = useState('');
   const [pending, start] = useTransition();
@@ -24,10 +26,7 @@ export function CookForm({ recipe, cook, today, portions = DEFAULT_PORTIONS }: P
       ...(text('cookedOn') && { cookedOn: text('cookedOn') }), rating, notes: text('notes'),
       portions: text('portions') ? Number(text('portions')) : null,
     };
-    start(async () => setError((await saveCookAction(recipe.id, cook?.id ?? null, input).catch((problem) => {
-      if (problem?.digest?.startsWith('NEXT_')) throw problem; // Next uses this to redirect
-      return { error: 'Couldn’t reach the server. Nothing is lost, so try again.' };
-    }))?.error ?? ''));
+    start(async () => setError(await problemWith(cook ? saveCookAction(recipe.id, cook.id, input) : logCookAction({ ...input, recipeId: recipe.id, useFor: readUseFor(form) }))));
   }
 
   return (
@@ -54,6 +53,7 @@ export function CookForm({ recipe, cook, today, portions = DEFAULT_PORTIONS }: P
         <label className="field">Date<input name="cookedOn" type="date" max={today} defaultValue={cook ? cook.cookedOn ?? '' : today} required={!cook?.dateNote} /></label>
         <label className="field">Portions<input name="portions" type="number" inputMode="numeric" min={1} max={MAX_PORTIONS} defaultValue={cook ? cook.portions ?? '' : portions} /></label>
       </div>
+      {current && <UseForFields current={current} />}
       {cook?.dateNote && <p>Currently “{cook.dateNote}”. Pick a date to replace that.</p>}
       {error && <p className="log-error" role="alert">{error}</p>}
       <button className="button log-save" disabled={pending}>{pending ? 'Saving' : cook ? 'Save changes' : 'Log this cook'}</button>

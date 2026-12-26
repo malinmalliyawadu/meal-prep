@@ -4,11 +4,13 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { requireUser } from '@/lib/auth';
 import { disconnect } from '@/lib/connections';
+import { formatDate } from '@/domain/dates';
 import { asTheme, THEME_COOKIE } from '@/lib/theme';
 import type { z } from 'zod';
 import { ServiceError } from '@/services/errors';
 import { saveRegularFood, saveSupplement, setDietSettings, setRegularFoodArchived, setSupplementArchived, type dietSettingsInput, type regularFoodInput, type supplementInput } from '@/services/diet';
-import { logCook, setCookArchived, updateCook, type CookChanges } from '@/services/cook-log';
+import { addLeftovers, correctPortions, markMeal, setMealBatch, type leftoversInput, type mealBatchInput, type mealMarkInput, type portionsLeftInput } from '@/services/batches';
+import { logCook, setCookArchived, updateCook, type CookChanges, type NewCook } from '@/services/cook-log';
 import { setIngredientMatch, setIngredientWeight, setLineSettings, type lineSettingsInput, type matchInput, type weightInput } from '@/services/ingredient-foods';
 import { readRecipeFromText, readRecipeFromUrl, type ImportedRecipe } from '@/services/import';
 import { addRecipe, getRecipe, setRecipeArchived, updateRecipe, type NewRecipe, type Recipe } from '@/services/recipes';
@@ -22,7 +24,7 @@ export type ActionResult = { error: string } | undefined;
 const FIELD_LABELS: Record<string, string> = {
   name: 'Name', sourceUrl: 'Link to the original', servings: 'Portions it makes', proteinPerPortion: 'Protein', tweaks: 'My tweaks',
   tags: 'Tags', ingredients: 'Ingredient', steps: 'Step', cookedOn: 'Date', rating: 'Rating', notes: 'Notes', portions: 'Portions',
-  quantity: 'Amount', measure: 'Measure', timesPerWeek: 'Times a week', doses: 'Nutrient', mealShare: 'Share for one meal', mealsPerDay: 'Prepped meals a day',
+  quantity: 'Amount', measure: 'Measure', timesPerWeek: 'Times a week', doses: 'Nutrient', mealShare: 'Share for one meal', portionsLeft: 'Portions left',
   dateOfBirth: 'Date of birth', sex: 'Sex', proteinTarget: 'Protein',
   grams: 'Weight', shareEaten: 'Share eaten', foodId: 'Food', usdaFoodId: 'USDA food',
 };
@@ -74,12 +76,53 @@ export async function archiveRecipeAction(id: string, archived: boolean): Promis
   redirect(archived ? '/recipes' : `/recipes/${id}`);
 }
 
-export async function saveCookAction(recipeId: string, cookId: string | null, input: CookChanges): Promise<ActionResult> {
+export async function logCookAction(input: NewCook): Promise<ActionResult> {
   await requireUser();
-  const result = await attempt<unknown>(() => (cookId ? updateCook(cookId, input) : logCook({ ...input, recipeId })));
+  const result = await attempt(() => logCook(input));
+  if ('error' in result) return result;
+  const { alreadyLogged, cook } = result.value;
+  if (alreadyLogged) return { error: `You’ve already logged this for ${formatDate(cook.cookedOn!)}, so nothing was added. To change it, edit that cook.` };
+  revalidatePath('/', 'layout');
+  redirect('/');
+}
+
+export async function saveCookAction(recipeId: string, cookId: string, input: CookChanges): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => updateCook(cookId, input));
   if ('error' in result) return result;
   revalidatePath('/', 'layout');
   redirect(`/recipes/${recipeId}#cook-log`);
+}
+
+export async function setMealBatchAction(input: z.input<typeof mealBatchInput>, goTo?: '/'): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => setMealBatch(input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+  if (goTo) redirect(goTo);
+}
+
+export async function markMealAction(input: z.input<typeof mealMarkInput>, goTo?: '/'): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => markMeal(input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+  if (goTo) redirect(goTo);
+}
+
+export async function correctPortionsAction(input: z.input<typeof portionsLeftInput>): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => correctPortions(input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+}
+
+export async function addLeftoversAction(input: z.input<typeof leftoversInput>): Promise<ActionResult> {
+  await requireUser();
+  const result = await attempt(() => addLeftovers(input));
+  if ('error' in result) return result;
+  revalidatePath('/', 'layout');
+  redirect('/batches');
 }
 
 export async function setCookArchivedAction(id: string, archived: boolean): Promise<ActionResult> {

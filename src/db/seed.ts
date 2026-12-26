@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Colour } from '../domain/constants';
-import { cookLogs, recipes, rotationSlots, rotationState } from './schema';
+import { cookLogs, recipes, rotationSlots } from './schema';
 import type { Db } from './index';
 
 // Names and links only. Ingredients and steps come from importing the pages.
@@ -18,15 +18,12 @@ export async function seed(db: Db): Promise<boolean> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`lock table ${recipes} in share row exclusive mode`);
     if ((await tx.select({ id: recipes.id }).from(recipes).limit(1)).length) return false;
-    const slots: string[] = [];
     for (const [position, entry] of SEED.entries()) {
       const [recipe] = await tx.insert(recipes).values({ ...entry, servings: 4 }).returning({ id: recipes.id });
-      const [slot] = await tx.insert(rotationSlots).values({ position, recipeId: recipe!.id }).returning({ id: rotationSlots.id });
-      slots.push(slot!.id);
+      // Halal cart has been cooked, so it goes to the back.
+      await tx.insert(rotationSlots).values({ position: (position || SEED.length) - 1, recipeId: recipe!.id });
       if (position === 0) await tx.insert(cookLogs).values({ recipeId: recipe!.id, rating: 'love', dateNote: 'December 2026, day not recorded' });
     }
-    // Halal cart has been cooked, so the next batch, bolognese, takes the week of Monday 28 December 2026.
-    await tx.insert(rotationState).values({ anchorWeek: '2026-12-28', anchorSlotId: slots[1]! });
     return true;
   });
 }

@@ -7,14 +7,18 @@ import { formatAmount, scaleQuantity } from '../domain/units';
 import { cookLogFilter, getCookLog, logCook, newCookInput } from '../services/cook-log';
 import { addRecipe, getRecipe, newRecipeInput, recipeChangesInput, searchInput, searchRecipes, updateRecipe, type Recipe } from '../services/recipes';
 import { importInput, importRecipe } from '../services/import';
-import { getRotation, updateRotation, type Rotation, type RotationChange } from '../services/rotation';
+import { getMealPlan } from '../services/batches';
+import { updateRotation, type RotationChange } from '../services/rotation';
 import { createShoppingList, getShoppingList, listChangesInput, listShoppingLists, newListInput, updateShoppingList, type ShoppingList } from '../services/shopping';
+import { addBatchTools, batchView, orderView, planView } from './batches';
 import { addNutritionTools } from './nutrition';
 import { ADD, both, CHANGE, link, READ, reply } from './reply';
 
-const INSTRUCTIONS = `One person's recipes, cook log, weekly rotation and shopping lists. They live in New Zealand.
-- A weekly batch is one recipe. Weeks start on Monday, New Zealand time. For "what's next?", call get_rotation.
-- Get ids from search_recipes, get_rotation or get_shopping_list. Never guess one.
+const INSTRUCTIONS = `One person's recipes, cook log, batches, rotation and shopping lists. They live in New Zealand, and dates are New Zealand dates.
+- They eat two prepped portions a day, one at lunch and one at dinner, usually from two batches. A batch is a cooked recipe. When one runs out, that meal moves to its next batch, on any day.
+- For "what am I eating?" or "what's next?", call get_rotation. The rotation is the order to cook in. It has no dates.
+- Switching (set_meal_batch) lasts from now on. Swapping (mark_meal) is for one meal.
+- Get ids from search_recipes, list_batches, get_rotation or get_shopping_list. Never guess one.
 - Use metric units and NZ ingredient names, such as coriander, capsicum and spring onion.
 - Protein is always an estimate. Say so when you mention it. The target is ${PROTEIN_TARGET.min} to ${PROTEIN_TARGET.max} g a portion.
 - Never invent ingredients, amounts or steps. If a recipe has none, say so.
@@ -53,9 +57,10 @@ export function createServer() {
 
   server.registerTool('get_rotation', {
     title: 'Get the rotation', annotations: READ,
-    description: 'Shows what to cook this week and in the weeks after it, plus the whole repeating order. A week is planned, swapped, skipped or not_started. "cookedOn" is set once that week\'s batch is logged.',
-    inputSchema: z.strictObject({ weeks: z.int().min(1).max(12).default(2).describe('How many weeks to show, counting this one') }),
-  }, ({ weeks }) => reply(async () => rotationView(await getRotation({ weeks }))));
+    description: `Shows today's lunch and dinner with portions left, the coming days, what to cook next and by when, and the whole order to cook in. "cookOn" is the last day to cook before a meal has nothing. It is null when there is enough for two months.
+A meal is planned, eaten, swapped, skipped, assumed (the day passed, so it counts as eaten) or no_batch (nothing to eat: suggest a batch from list_batches, or cooking the next recipe).`,
+    inputSchema: z.strictObject({ days: z.int().min(1).max(28).default(7).describe('How many days to show, counting today') }),
+  }, ({ days }) => reply(async () => { const plan = await getMealPlan({ days }); return { ...planView(plan), order: orderView(plan), url: link('/') }; }));
 
   server.registerTool('get_shopping_list', {
     title: 'Get a shopping list', annotations: READ,
@@ -97,30 +102,25 @@ If the site blocks import, needs a subscription or has no recipe data, do not ge
 
   server.registerTool('log_cook', {
     title: 'Log a cook', annotations: ADD,
-    description: 'Records that a recipe was cooked. With no cookedOn, it was today in New Zealand. Rating and notes are optional: leave them out if the user did not say. Calling twice logs two cooks. Entries can be corrected on the site.',
-    inputSchema: newCookInput,
+    description: 'Records that a recipe was cooked, adds its portions as a batch and moves the recipe to the back of the rotation. With no cookedOn, it was today in New Zealand. With no portions, it uses the amount set in the rotation, so ask if the user might have made a different amount. Rating and notes are optional: leave them out if the user did not say. The same recipe on the same day is one cook: a second call changes nothing and returns alreadyLogged true. No meal uses the batch until you call set_meal_batch. Entries can be corrected on the site.',
+    inputSchema: newCookInput.omit({ useFor: true }),
   }, (input) => reply(async () => {
-    const { cook: { colour, archivedAt, ...cook }, stats } = await logCook(input);
-    return { cook, stats, url: link(`/recipes/${cook.recipeId}`) };
+    const { cook: { colour, archivedAt, ...cook }, batch, stats, alreadyLogged } = await logCook(input);
+    return { alreadyLogged, cook, batch: batchView(batch), stats, nextCook: planView(await getMealPlan({ days: 1 })).nextCook, url: link(`/recipes/${cook.recipeId}`) };
   }));
 
   server.registerTool('update_rotation', {
     title: 'Update the rotation', annotations: CHANGE,
-    description: `Makes one change to the rotation.
-- skip: takes a week off. That batch and all after it move back a week. Needs week.
-- swap: cooks another recipe that week only. The usual one waits for its next turn. Needs week and recipeId.
-- swap_with_next_week: trades a week's batch with the following week's, so both still get cooked. Needs week.
-- restore: undoes a skip or swap. Needs week.
-- set_order: replaces the whole order. Needs slots, in order. Call get_rotation first and send back the slotId of each place you keep. Set thisWeek only to change this week's batch or to start the rotation this week.`,
+    description: `Changes the order to cook in. Cooking a recipe moves it to the back by itself.
+- skip: moves one place to the back without cooking it. Needs slotId from get_rotation.
+- set_order: replaces the whole order, first to cook first. Needs slots. Call get_rotation first and send back the slotId of each place you keep.`,
     // One flat object, because Claude does not accept a choice of shapes at the top level. The service checks the combination.
     inputSchema: z.strictObject({
-      action: z.enum(['skip', 'swap', 'swap_with_next_week', 'restore', 'set_order']),
-      week: z.iso.date().optional().describe('Any date in the week, like 2026-12-28'),
-      recipeId: id('recipe').optional(),
+      action: z.enum(['skip', 'set_order']),
+      slotId: z.string().optional().describe('The place to skip'),
       slots: z.array(z.strictObject({ slotId: z.string().optional(), recipeId: id('recipe'), portions: z.int().min(1).max(MAX_PORTIONS).optional() })).max(52).optional(),
-      thisWeek: z.int().min(1).optional().describe("Which place in slots is this week's batch, counting from 1"),
     }),
-  }, (input) => reply(async () => both(await updateRotation(input as RotationChange), rotationView)));
+  }, (input) => reply(async () => ({ ...both(await updateRotation(input as RotationChange), orderView), url: link('/rotation') })));
 
   server.registerTool('create_shopping_list', {
     title: 'Create a shopping list', annotations: ADD,
@@ -135,6 +135,7 @@ If the site blocks import, needs a subscription or has no recipe data, do not ge
     inputSchema: z.strictObject({ listId: id('list'), ...listChangesInput.shape }),
   }, ({ listId, ...changes }) => reply(async () => both(await updateShoppingList(listId, changes), listView)));
 
+  addBatchTools(server);
   addNutritionTools(server);
   return server;
 }
@@ -143,15 +144,6 @@ function recipeView({ createdAt, updatedAt, ingredients, ...recipe }: Recipe) {
   return {
     ...recipe, proteinIsEstimate: true, proteinAgainstTarget: describeProtein(recipe.proteinPerPortion),
     ingredients: ingredients.map(({ ingredientId, ...line }) => line), url: link(`/recipes/${recipe.id}`),
-  };
-}
-
-function rotationView({ order, weeks, ...rotation }: Rotation) {
-  const name = (recipe: { id: string; name: string } | null) => recipe && { recipeId: recipe.id, name: recipe.name };
-  return {
-    ...rotation,
-    weeks: weeks.map(({ recipe, usual, ...week }) => ({ ...week, recipe: name(recipe), ...(week.status !== 'planned' && { insteadOf: name(usual) }) })),
-    order: order.map(({ recipe, ...slot }, i) => ({ place: i + 1, ...slot, ...name(recipe) })), url: link('/'),
   };
 }
 

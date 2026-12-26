@@ -53,9 +53,9 @@ describe('the tool list', () => {
     const { tools } = await client.listTools();
     const reads = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name).sort();
     const writes = tools.filter((tool) => tool.annotations?.readOnlyHint === false).map((tool) => tool.name).sort();
-    expect(reads).toEqual(['get_cook_log', 'get_nutrition_profile', 'get_recipe', 'get_recipe_nutrition', 'get_rotation', 'get_shopping_list', 'search_foods', 'search_recipes']);
-    expect(writes).toEqual(['add_recipe', 'create_shopping_list', 'import_recipe', 'log_cook', 'match_ingredient', 'set_regular_food', 'set_supplement', 'update_recipe', 'update_rotation', 'update_shopping_list']);
-    expect(tools).toHaveLength(18);
+    expect(reads).toEqual(['get_cook_log', 'get_nutrition_profile', 'get_recipe', 'get_recipe_nutrition', 'get_rotation', 'get_shopping_list', 'list_batches', 'search_foods', 'search_recipes']);
+    expect(writes).toEqual(['add_batch', 'add_recipe', 'correct_portions', 'create_shopping_list', 'import_recipe', 'log_cook', 'mark_meal', 'match_ingredient', 'set_meal_batch', 'set_regular_food', 'set_supplement', 'update_recipe', 'update_rotation', 'update_shopping_list']);
+    expect(tools).toHaveLength(23);
     for (const tool of tools) {
       expect(tool.title).toBeTruthy();
       expect(tool.description).toBeTruthy();
@@ -65,7 +65,7 @@ describe('the tool list', () => {
       for (const key of ['anyOf', 'oneOf', 'allOf']) expect(tool.inputSchema).not.toHaveProperty(key);
     }
   });
-  it('tells Claude how to use it', () => expect(client.getInstructions()).toMatch(/Monday/));
+  it('tells Claude how to use it', () => expect(client.getInstructions()).toMatch(/one at lunch and one at dinner/));
 });
 
 describe('recipes', () => {
@@ -118,6 +118,8 @@ describe('cooks', () => {
     const { id } = await addRecipe(curry);
     const { cook, stats } = await ok('log_cook', { recipeId: id, rating: 'love', notes: 'More chilli' });
     expect(cook.cookedOn).toBe((await ok('get_rotation')).today);
+    const again = await ok('log_cook', { recipeId: id });
+    expect([again.alreadyLogged, again.cook.id, (await ok('list_batches')).batches]).toEqual([true, cook.id, [again.batch]]);
     expect(stats).toMatchObject({ timesMade: 1, lastRating: 'love' });
     expect(await ok('get_cook_log', { rating: 'love' })).toMatchObject([{ recipeName: 'Curry', notes: 'More chilli' }]);
     expect(await ok('get_cook_log', { rating: 'ok' })).toEqual([]);
@@ -125,28 +127,46 @@ describe('cooks', () => {
 });
 
 describe('the rotation', () => {
-  it("answers what's next, and update_rotation makes each change", async () => {
+  it("answers what's next, and update_rotation returns the order before and after", async () => {
     const [a, b, c] = [await addRecipe(curry), await addRecipe({ ...curry, name: 'Stew' }), await addRecipe({ ...curry, name: 'Pie' })];
-    const names = (rotation: { weeks: { name?: string; recipe: { name: string } | null }[] }) => rotation.weeks.map((week) => week.recipe?.name ?? null);
+    const names = (order: { name: string }[]) => order.map(({ name }) => name);
     expect(names((await ok('update_rotation', { action: 'set_order', slots: [{ recipeId: a.id }, { recipeId: b.id, portions: 6 }] })).after)).toEqual(['Curry', 'Stew']);
-    const rotation = await ok('get_rotation');
-    expect(rotation.weeks[1]).toMatchObject({ portions: 6, status: 'planned', recipe: { recipeId: b.id } });
-    const week = rotation.thisWeek;
-    const change = await ok('update_rotation', { action: 'skip', week });
-    expect([names(change.before), names(change.after)]).toEqual([['Curry', 'Stew'], [null, 'Curry']]);
-    expect(names((await ok('update_rotation', { action: 'restore', week })).after)).toEqual(['Curry', 'Stew']);
-    const swapped = (await ok('update_rotation', { action: 'swap', week, recipeId: c.id })).after;
-    expect(names(swapped)).toEqual(['Pie', 'Stew']);
-    expect(swapped.weeks[0].insteadOf.name).toBe('Curry');
-    await ok('update_rotation', { action: 'restore', week });
-    expect(names((await ok('update_rotation', { action: 'swap_with_next_week', week })).after)).toEqual(['Stew', 'Curry']);
-    await ok('update_rotation', { action: 'restore', week });
+    const rotation = await ok('get_rotation', { days: 3 });
+    expect(rotation).toMatchObject({ lunch: { today: { status: 'no_batch' }, current: null }, nextCook: { recipe: { name: 'Curry' }, cookOn: rotation.today }, order: [{ place: 1 }, { portions: 6 }] });
+    expect(rotation.comingDays).toHaveLength(2);
+    const change = await ok('update_rotation', { action: 'skip', slotId: rotation.order[0].slotId });
+    expect([names(change.before), names(change.after)]).toEqual([['Curry', 'Stew'], ['Stew', 'Curry']]);
+    const { nextCook } = await ok('log_cook', { recipeId: b.id });
+    expect(nextCook.recipe.name).toBe('Curry');
     const slots = rotation.order.map(({ slotId, recipeId }: { slotId: string; recipeId: string }) => ({ slotId, recipeId }));
-    expect((await ok('update_rotation', { action: 'set_order', slots: [...slots, { recipeId: c.id }] })).after.order).toHaveLength(3);
+    expect((await ok('update_rotation', { action: 'set_order', slots: [...slots, { recipeId: c.id }] })).after).toHaveLength(3);
   });
-  it('explains a change with something missing', async () => {
-    expect((await call('update_rotation', { action: 'swap', week: '2099-01-05' })).text).toMatch(/recipeId/);
-    expect((await call('update_rotation', { action: 'skip' })).text).toMatch(/week/);
+  it('explains a change with something missing', async () => expect((await call('update_rotation', { action: 'skip' })).text).toMatch(/slotId/));
+});
+
+describe('batches', () => {
+  it('sets batches for each meal, marks meals and corrects portions, with before and after', async () => {
+    const [{ id: a }, { id: b }] = [await addRecipe(curry), await addRecipe({ ...curry, name: 'Stew' })];
+    const { batch: fresh } = await ok('log_cook', { recipeId: a, portions: 4 });
+    const { batch: rest } = await ok('add_batch', { recipeId: b, portionsLeft: 1 });
+    expect([fresh, rest]).toMatchObject([{ name: 'Curry', leftovers: false, portionsLeft: 4 }, { name: 'Stew', leftovers: true, cookedOn: null, portionsLeft: 1 }]);
+    const set = await ok('set_meal_batch', { meal: 'lunch', currentBatchId: rest.batchId, nextBatchId: fresh.batchId });
+    expect(set).toMatchObject({ before: { current: null, next: null }, after: { current: { name: 'Stew' }, next: { name: 'Curry' } } });
+    await ok('set_meal_batch', { meal: 'dinner', currentBatchId: fresh.batchId });
+    expect(await ok('mark_meal', { meal: 'lunch', status: 'eaten' })).toMatchObject({ before: { status: 'planned', batch: { portionsLeft: 1 } }, after: { status: 'eaten', batch: { name: 'Stew', portionsLeft: 0 } } });
+    expect(await ok('mark_meal', { meal: 'dinner', status: 'skipped' })).toMatchObject({ before: { status: 'planned' }, after: { status: 'skipped', batch: null } });
+    expect(await ok('correct_portions', { batchId: fresh.batchId, portionsLeft: 3 })).toMatchObject({ before: { portionsLeft: 4 }, after: { portionsLeft: 3 } });
+    expect(await ok('get_rotation')).toMatchObject({ lunch: { current: { name: 'Curry' }, next: null }, comingDays: [{ lunch: { status: 'planned', name: 'Curry' }, dinner: { name: 'Curry' } }, { lunch: { name: 'Curry' }, dinner: { status: 'no_batch' } }, {}, {}, {}, {}] });
+    expect((await ok('list_batches')).batches).toHaveLength(1);
+    expect((await ok('list_batches', { includeFinished: true })).batches).toHaveLength(2);
+  });
+  it('explains what is wrong', async () => {
+    const { id } = await addRecipe(curry);
+    const { batch } = await ok('add_batch', { recipeId: id, portionsLeft: 1 });
+    for (const [name, args, message] of [
+      ['add_batch', { recipeId: nobody, portionsLeft: 1 }, /does not exist/], ['set_meal_batch', { meal: 'lunch', currentBatchId: nobody }, /does not exist/], ['set_meal_batch', { meal: 'lunch' }, /Say which batch/],
+      ['mark_meal', { meal: 'lunch', status: 'swapped' }, /batchId/], ['mark_meal', { meal: 'lunch', status: 'eaten' }, /Say which batch/], ['mark_meal', { meal: 'lunch', status: 'eaten', date: '2099-01-01', batchId: batch.batchId }, /only be skipped/], ['correct_portions', { batchId: 'made-up', portionsLeft: 1 }, /batch id/],
+    ] as const) expect(await call(name, args), name).toMatchObject({ failed: true, text: expect.stringMatching(message) });
   });
 });
 
@@ -214,16 +234,26 @@ describe('nutrition', () => {
   it('get_nutrition_profile only says likely low once the rest of the diet is there', async () => {
     await profile();
     await matchAll();
-    await updateRotation({ action: 'set_order', slots: [{ recipeId, portions: 4 }], thisWeek: 1 });
+    await updateRotation({ action: 'set_order', slots: [{ recipeId, portions: 4 }] });
+    const { batch } = await ok('add_batch', { recipeId, portionsLeft: 14 });
+    for (const meal of ['lunch', 'dinner']) await ok('set_meal_batch', { meal, currentBatchId: batch.batchId });
     const meal = await ok('get_nutrition_profile');
     expect(meal).toMatchObject({ basis: 'average_meal', mealSharePercent: 33, coveragePercent: 100 });
+    expect(meal.days).toHaveLength(7);
+    const today = todayInNz();
+    expect(meal.days.find(({ date }: { date: string }) => date === today)).toMatchObject({ planned: true, lunch: { status: 'planned', recipe: 'Red rice' } });
     expect(JSON.stringify(meal)).not.toMatch(/likely_low/);
+    const one = await ok('get_nutrition_profile', { date: today });
+    // Two portions of 0.875 mg.
+    expect(row(one, 'iron')).toMatchObject({ amount: 1.75, percentOfDailyTarget: 9 });
+    expect(one).toMatchObject({ basis: 'one_day', date: today, unknownMeals: 0 });
+    expect(JSON.stringify(one)).not.toMatch(/likely_low/);
     await setDietSettings({ coversMost: true });
     await ok('set_supplement', { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 5, unit: 'mg' }] });
     const day = await ok('get_nutrition_profile', { period: 'rotation' });
     // 3.5 mg over 4 portions, twice a day, plus 5 mg.
     expect(row(day, 'iron')).toMatchObject({ status: 'likely_low', fromFood: 1.75, fromSupplements: 5, amount: 6.75, percentOfDailyTarget: 37, coveragePercent: 100 });
-    expect(day).toMatchObject({ basis: 'average_day', preppedMealsPerDay: 2, supplements: [{ name: 'Iron', counting: true }], differentPlantsPerWeek: { plants: ['tomato'] }, foodsUsed: [{ name: 'White rice', sourceFoodId: 'R1' }, { name: 'Tomatoes', sourceFoodId: 'T1' }] });
+    expect(day).toMatchObject({ basis: 'average_day', supplements: [{ name: 'Iron', counting: true }], differentPlants: { plants: ['tomato'] }, foodsUsed: [{ name: 'White rice', sourceFoodId: 'R1' }, { name: 'Tomatoes', sourceFoodId: 'T1' }] });
     expect(day.nutrients[0].status).toBe('likely_low');
   });
   it('says so when there are no targets', async () => {
