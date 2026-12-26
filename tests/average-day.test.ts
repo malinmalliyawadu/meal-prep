@@ -2,7 +2,7 @@ import { gzipSync } from 'node:zlib';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { FoodPack, PackedFood } from '../src/domain/food-files';
 import { pickIdeas, type Idea } from '../src/domain/food-ideas';
-import { compareDay, compareMeal, sortGaps } from '../src/domain/gaps';
+import { barOf, compareDay, compareMeal, sortGaps } from '../src/domain/gaps';
 import { NUTRIENTS, type Nutrient } from '../src/domain/nutrients';
 import { NUTRITION_ROWS, type NutrientTotal, type NutritionRow } from '../src/domain/nutrition';
 import { plantOf } from '../src/domain/plants';
@@ -20,6 +20,29 @@ import { emptyDatabase } from './helpers';
 
 const target = (nutrient: NutritionRow, amount: number, ear: number | null, other: Partial<DailyTarget> = {}): DailyTarget => ({ nutrient, ageFrom: 19, ageTo: null, unit: 'mg', amount, ear, kind: ear === null ? 'ai' : 'rdi', limit: null, limitKind: null, limitCovers: null, sourceUrl: '', checkedOn: '2026-12-25', yours: null, ...other });
 const total = (key: NutritionRow, amount: number | null, enough = true): NutrientTotal => ({ key, label: NUTRITION_ROWS[key].label, unit: NUTRITION_ROWS[key].unit, group: 'main', amount, coverage: enough ? 1 : 0.5, enough, unmeasured: null, mayBeHigher: false, contributors: [] });
+
+describe('chart bars', () => {
+  const iron = target('iron', 20, 10);
+  it('split food from supplements, and mark the average need', () => {
+    expect(barOf(compareDay(total('iron', 5), 7, iron), 'day')).toEqual({ food: 25, supplements: 35, cut: false, need: 50, state: 'met' });
+    expect(barOf(compareDay(total('iron', 5), 0, iron), 'day').state).toBe('short');
+  });
+  it('never show a target you set yourself as on track until you reach it', () => {
+    const protein = target('protein', 64, 52, { yours: 140 });
+    expect([50, 90, 140].map((amount) => barOf(compareDay(total('protein', amount), 0, protein), 'day').state)).toEqual(['short', 'yours', 'met']);
+  });
+  it('stop at the end of the chart', () => {
+    expect(barOf(compareDay(total('iron', 20), 40, iron), 'day')).toMatchObject({ food: 100, supplements: 50, cut: true });
+    expect(barOf(compareDay(total('iron', 80), 40, iron), 'day')).toMatchObject({ food: 150, supplements: 0, cut: true });
+  });
+  it('measure a meal against its share, with no average need', () => {
+    expect([4, 5].map((amount) => barOf(compareMeal(total('iron', amount), iron, 25), 'meal'))).toMatchObject([{ state: 'short', need: null }, { state: 'met', need: null }]);
+  });
+  it('turn over only past an amount to stay under', () => {
+    const sodium = target('sodium', 920, null, { limit: 2000, limitKind: 'reduce', limitCovers: 'total' });
+    expect([1000, 2400].map((amount) => barOf(compareDay(total('sodium', amount), 0, sodium), 'day').state)).toEqual(['met', 'over']);
+  });
+});
 
 describe('likely low', () => {
   const iron = target('iron', 18, 8);
