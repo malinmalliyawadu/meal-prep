@@ -8,6 +8,7 @@ import { requireUser } from '@/lib/auth';
 import { describeOver } from '@/lib/diet-text';
 import { describeGain, describeIdea, NUTRIENT_CAUTIONS, showAmount, showContributors, showCoverage, showNumber, showPercent } from '@/lib/nutrition-text';
 import { getAverageDay, type AverageDay } from '@/services/average-day';
+import { detailId, Glance } from './glance';
 
 export const metadata: Metadata = { title: 'Nutrition' };
 
@@ -37,7 +38,7 @@ function Gaps({ rows, day }: { rows: Row[]; day: AverageDay }) {
           NUTRIENT_CAUTIONS[row.key],
         ] : [row.from.unmeasured ? `${row.from.unmeasured} isn’t counted, and it matters most here` : `Based on ${showCoverage(row.from.coverage)} of ${daily ? 'your food' : 'the ingredients'}`];
         return (
-          <div key={row.key}>
+          <div key={row.key} id={detailId(row.key)}>
             <dt>{row.label}</dt>
             <dd className={enough ? 'nutrient-amount' : 'nutrient-amount muted'}>{enough ? showAmount(row.total, row.unit) : 'Not enough data'}</dd>
             {notes.filter(Boolean).map((note) => <dd className="nutrient-note" key={String(note)}>{note}.</dd>)}
@@ -74,15 +75,20 @@ export default async function NutritionPage({ searchParams }: PageProps<'/nutrit
       </nav>
       <section className="nutrition">
         {nothing ? <p>{period === 'week' ? 'There’s no batch this week.' : 'There are no recipes in your rotation yet.'} {period === 'week' ? <Link href="/nutrition?period=rotation">See the whole rotation</Link> : <Link href="/rotation">Set up the rotation</Link>}</p> : (
+          <p>{daily ? 'An average day' : 'An average meal'} {period === 'week' ? (name ? `this week, with ${name}` : 'this week, with no batch') : `across your ${day.weeks}-week rotation`}. It assumes you eat every portion{daily && `, plus ${day.regular.foods} regular ${day.regular.foods === 1 ? 'food' : 'foods'} and ${day.regular.supplements} ${day.regular.supplements === 1 ? 'supplement' : 'supplements'}`}.</p>
+        )}
+      </section>
+      {!nothing && <Glance day={day} />}
+      {(!nothing || !day.who || !daily) && <section className="nutrition">
+        {!nothing && (
           <>
-            <p>{daily ? 'An average day' : 'An average meal'} {period === 'week' ? (name ? `this week, with ${name}` : 'this week, with no batch') : `across your ${day.weeks}-week rotation`}. It assumes you eat every portion{daily && `, plus ${day.regular.foods} regular ${day.regular.foods === 1 ? 'food' : 'foods'} and ${day.regular.supplements} ${day.regular.supplements === 1 ? 'supplement' : 'supplements'}`}.</p>
             <p>An estimate, based on {showCoverage(day.coverage)} of {daily ? 'your food' : 'the ingredients'}. It can’t show a deficiency. If you’re worried, see your GP, who can order a blood test.</p>
             {day.emptyRecipes.length > 0 && <p>No ingredients yet: {day.emptyRecipes.join(', ')}.</p>}
           </>
         )}
         {!day.who && <p><Link href="/settings">Add your age and sex</Link> to compare this with daily targets.</p>}
         {day.who && !daily && <p>This covers your meal prep only, so it can’t say what you’re likely low in. Add your <Link href="/diet">regular foods and supplements</Link>, then tick that they cover most of what you eat.</p>}
-      </section>
+      </section>}
       {day.limits.length > 0 && (
         <section className="nutrition">
           <h2>Above a limit</h2>

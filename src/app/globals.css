@@ -7,6 +7,8 @@
   --soft: light-dark(#4c5f5d, #a9bcb9);
   --line: light-dark(#d3dcda, #364745);
   --bad: light-dark(#b3200f, #ff9d8c);
+  --met: light-dark(#0b8a75, #1fa38b);
+  --short: light-dark(#cf5a12, #dd6b20);
   --dish: var(--ink);
   --dish-ink: var(--paper);
   --gutter: clamp(1.25rem, 5vw, 4rem);
@@ -395,3 +397,30 @@ button.lid { width: 100%; text-align: left; }
 .nutrients .ideas { grid-column: 1 / -1; margin-top: 0.6rem; padding: 0.75rem 1rem; border-radius: 1rem; background: var(--raised); }
 .ideas ul { display: grid; gap: 0.6rem; }
 .ideas small { display: block; font-size: 1rem; color: var(--soft); }
+/* Nutrition chart. Each bar is a share of its target, and the line marks the target. */
+.nutrients > div { scroll-margin-top: calc(var(--top) + 1rem); }
+.nutrients > div:target { background: var(--raised); box-shadow: 0 0 0 0.75rem var(--raised); border-radius: 0.25rem; }
+.nutrients > div:target .ideas { background: var(--paper); }
+.nutrition h3 { font-size: 1.0625rem; font-weight: 750; }
+.glance-count strong { font-size: 1.625rem; font-weight: 800; }
+.bar-key { display: flex; flex-wrap: wrap; gap: 0.35rem 1.25rem; color: var(--soft); font-size: 0.9375rem; }
+.bar-key li { display: inline-flex; align-items: center; gap: 0.5rem; }
+.bar-key .bar { width: 1.25rem; }
+.bar-key .bar::after { content: none; }
+.bar-key .bar > i { width: 100%; }
+.key-goal { width: 2px; height: 1.125rem; background: var(--ink); }
+.key-need { width: 6px; height: 6px; border-radius: 50%; background: var(--ink); }
+.bars a { display: grid; grid-template-columns: minmax(0, 8rem) minmax(0, 1fr) 3.25rem; align-items: center; gap: 0.75rem; min-height: 2.75rem; line-height: 1.2; font-weight: 600; text-decoration: none; }
+.bar-percent { text-align: right; font-weight: 750; }
+.bar { position: relative; display: flex; gap: 2px; height: 0.875rem; border-radius: 0 4px 4px 0; background: var(--raised); forced-color-adjust: none; }
+.bar > i { height: 100%; background: var(--fill); }
+.bar > i:last-of-type { border-radius: 0 4px 4px 0; }
+.bar.met { --fill: var(--met); }
+.bar.yours { --fill: var(--soft); }
+.bar.short, .bar.over { --fill: var(--short); }
+.bar > .from-supplements { background: repeating-linear-gradient(135deg, var(--fill) 0 3px, var(--paper) 3px 5px); box-shadow: inset 0 0 0 1px var(--fill); }
+.bar::after { content: ''; position: absolute; inset-block: -0.4rem; left: var(--goal); width: 2px; margin-left: -1px; background: var(--ink); box-shadow: 0 0 0 1px var(--paper); }
+.bar > b { position: absolute; inset-block: -1px; right: 0.6rem; width: 3px; background: var(--paper); transform: skewX(-20deg); }
+.bar > u { position: absolute; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--paper); }
+@media (hover: hover) { .bars a:hover > :first-child { text-decoration: underline; } }
+@media (min-width: 40rem) { .bars a { grid-template-columns: 14rem minmax(0, 1fr) 3.5rem; gap: 1.25rem; min-height: 2.25rem; } }

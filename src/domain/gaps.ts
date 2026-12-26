@@ -37,3 +37,25 @@ export function compareMeal(from: NutrientTotal, target: DailyTarget, mealShare:
 
 /** Biggest gap first. An amount to stay under is not a gap, so it goes after them. */
 export const sortGaps = (gaps: Gap[]) => [...gaps].sort((a, b) => GAP_STATUSES.indexOf(a.status) - GAP_STATUSES.indexOf(b.status) || Number(a.most) - Number(b.most) || a.percent - b.percent);
+
+/** Bars stop here, so one very high figure doesn't squash the rest. */
+export const BAR_END = 150;
+export type GapBar = {
+  /** Percent of the goal, cut off at BAR_END. */
+  food: number; supplements: number; cut: boolean;
+  /** Where the average need sits, when it is not the goal itself. */
+  need: number | null;
+  /** "short" is under what the status measures against, "yours" is under only your own target, "over" is past an amount to stay under. */
+  state: 'short' | 'yours' | 'met' | 'over';
+};
+/** One bar of the chart. A day follows its status. A meal has none, so it is measured against its share. */
+export function barOf(gap: Gap, basis: 'day' | 'meal'): GapBar {
+  const percentOf = (amount: number) => (amount / gap.goal) * 100;
+  const end = Math.min(gap.percent, BAR_END);
+  const food = Math.min(percentOf(gap.food ?? 0), end);
+  const { ear } = gap.target;
+  const state = gap.most ? (gap.total > gap.goal * (1 + 1e-9) ? 'over' : 'met')
+    : basis === 'day' ? (gap.status === 'likely_low' ? 'short' : gap.status === 'below_yours' ? 'yours' : 'met')
+      : enoughOf(gap.total, gap.goal) ? 'met' : 'short';
+  return { food, supplements: end - food, cut: gap.percent > BAR_END, need: basis === 'day' && !gap.most && ear !== null && ear < gap.goal ? percentOf(ear) : null, state };
+}
