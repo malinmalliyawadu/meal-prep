@@ -1,0 +1,2 @@
+ALTER TABLE "nutrition_profile" ADD COLUMN "meals_per_day" numeric(12, 4) DEFAULT 2 NOT NULL;--> statement-breakpoint
+ALTER TABLE "nutrition_profile" ADD CONSTRAINT "nutrition_profile_meals_valid" CHECK ("nutrition_profile"."meals_per_day" > 0 and "nutrition_profile"."meals_per_day" <= 10);

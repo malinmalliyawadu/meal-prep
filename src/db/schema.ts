@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, date, index, integer, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { AISLES, COLOUR_KEYS, RATINGS, RECIPE_STATUSES, UNITS } from '../domain/constants';
+import { AISLES, COLOUR_KEYS, DEFAULT_MEALS_PER_DAY, RATINGS, RECIPE_STATUSES, UNITS } from '../domain/constants';
 import { COOKING_METHODS } from '../domain/cooking';
 import { WEIGHED_AS, WEIGHT_UNITS } from '../domain/food-weight';
 import { FOOD_SOURCE_KEYS, NUTRIENT_KEYS, VALUE_KINDS } from '../domain/nutrients';
@@ -286,6 +286,8 @@ export const nutritionProfile = pgTable('nutrition_profile', {
   proteinTarget: amount('protein_target'),
   /** Percent of the day that one meal should cover. */
   mealShare: amount('meal_share').notNull().default(33),
+  /** How many prepped portions you eat on an average day. */
+  mealsPerDay: amount('meals_per_day').notNull().default(DEFAULT_MEALS_PER_DAY),
   /** Your regular foods and supplements are most of what you eat. Until then, nothing is called likely low. */
   coversMost: boolean('covers_most').notNull().default(false),
   updatedAt: at('updated_at').notNull().defaultNow(),
@@ -294,6 +296,7 @@ export const nutritionProfile = pgTable('nutrition_profile', {
   check('nutrition_profile_sex_valid', sql`${t.sex} in (${oneOf(SEXES)})`),
   check('nutrition_profile_protein_positive', sql`${t.proteinTarget} > 0`),
   check('nutrition_profile_share_valid', sql`${t.mealShare} > 0 and ${t.mealShare} <= 100`),
+  check('nutrition_profile_meals_valid', sql`${t.mealsPerDay} > 0 and ${t.mealsPerDay} <= 10`),
 ]);
 
 /** Food you eat most weeks besides your meal prep. */

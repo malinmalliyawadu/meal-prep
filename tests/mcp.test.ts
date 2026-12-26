@@ -221,9 +221,9 @@ describe('nutrition', () => {
     await setDietSettings({ coversMost: true });
     await ok('set_supplement', { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 5, unit: 'mg' }] });
     const day = await ok('get_nutrition_profile', { period: 'rotation' });
-    // 3.5 mg over 7 days, plus 5 mg.
-    expect(row(day, 'iron')).toMatchObject({ status: 'likely_low', fromFood: 0.5, fromSupplements: 5, amount: 5.5, percentOfDailyTarget: 30, coveragePercent: 100 });
-    expect(day).toMatchObject({ basis: 'average_day', supplements: [{ name: 'Iron', counting: true }], differentPlantsPerWeek: { plants: ['tomato'] }, foodsUsed: [{ name: 'White rice', sourceFoodId: 'R1' }, { name: 'Tomatoes', sourceFoodId: 'T1' }] });
+    // 3.5 mg over 4 portions, twice a day, plus 5 mg.
+    expect(row(day, 'iron')).toMatchObject({ status: 'likely_low', fromFood: 1.75, fromSupplements: 5, amount: 6.75, percentOfDailyTarget: 37, coveragePercent: 100 });
+    expect(day).toMatchObject({ basis: 'average_day', preppedMealsPerDay: 2, supplements: [{ name: 'Iron', counting: true }], differentPlantsPerWeek: { plants: ['tomato'] }, foodsUsed: [{ name: 'White rice', sourceFoodId: 'R1' }, { name: 'Tomatoes', sourceFoodId: 'T1' }] });
     expect(day.nutrients[0].status).toBe('likely_low');
   });
   it('says so when there are no targets', async () => {

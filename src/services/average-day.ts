@@ -2,6 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb, type Executor } from '../db';
 import { foods } from '../db/schema';
+import { DEFAULT_MEALS_PER_DAY } from '../domain/constants';
 import { cookingOf } from '../domain/cooking';
 import { FOOD_IDEAS, pickIdeas, POOR_CALCIUM, TIMES_A_WEEK, type Idea } from '../domain/food-ideas';
 import { compareDay, compareMeal, sortGaps, type Gap } from '../domain/gaps';
@@ -39,7 +40,8 @@ function joinContributors(total: NutrientTotal): NutrientTotal {
 
 export type AverageDay = Awaited<ReturnType<typeof getAverageDay>>;
 /**
- * An average day across this week, or once through the rotation, as if you eat every portion.
+ * An average day across this week, or once through the rotation: the average portion, times the prepped meals you eat a day, plus regular foods and supplements.
+ * How many portions a batch makes only sets its weight in that average.
  * Until you say your regular foods cover most of what you eat, it is an average meal instead, and nothing is called likely low.
  */
 export async function getAverageDay(input: { period: Period }, db: Executor = getDb()) {
@@ -56,9 +58,13 @@ export async function getAverageDay(input: { period: Period }, db: Executor = ge
   const empty = batches.filter(({ lines }) => !lines.some(({ matters }) => matters));
   // A recipe with no ingredients is food we know nothing about, so it lowers every coverage.
   const known = portions ? 1 - empty.reduce((sum, batch) => sum + batch.portions, 0) / portions : 1;
-  const over = (days: number) => batches.flatMap(({ recipe, portions: made, lines }, index) => lines.map((line): NutritionLine => ({ ...line, id: `${index} ${line.id}`, grams: line.grams === null ? null : (line.grams * made) / recipe.servings / days })));
-  const dayLines = [...over(7 * weeks), ...diet.lines.map((line) => ({ ...line, name: plainName(line.name) }))];
-  const shown = basis === 'day' ? dayLines : over(Math.max(1, portions));
+  const mealsPerDay = mine?.mealsPerDay ?? DEFAULT_MEALS_PER_DAY;
+  /** How many meals, or days of meals, the batches make. Every figure is divided by one of these. */
+  const meals = Math.max(1, portions);
+  const days = meals / mealsPerDay;
+  const over = (parts: number) => batches.flatMap(({ recipe, portions: made, lines }, index) => lines.map((line): NutritionLine => ({ ...line, id: `${index} ${line.id}`, grams: line.grams === null ? null : (line.grams * made) / recipe.servings / parts })));
+  const dayLines = [...over(days), ...diet.lines.map((line) => ({ ...line, name: plainName(line.name) }))];
+  const shown = basis === 'day' ? dayLines : over(meals);
   const totals = addUp(shown, 1, batches.flatMap(({ unmeasuredSalt }) => unmeasuredSalt)).map((total) => {
     const coverage = total.coverage * known;
     return joinContributors({ ...total, coverage, enough: total.enough && coverage >= ENOUGH - 1e-9 });
@@ -73,9 +79,9 @@ export async function getAverageDay(input: { period: Period }, db: Executor = ge
   const limitsWith = (extra: (nutrient: Nutrient) => number) => overLimits(targets, (nutrient) => knownAmount(dayLines, nutrient) + extra(nutrient), diet.doses);
   const limits = limitsWith(() => 0);
   const wanting = gaps.filter((gap) => (basis === 'day' ? gap.status === 'likely_low' || gap.status === 'below_yours' : gap.status === 'on_track' && !gap.most && gap.percent < 100));
-  const ideas = await findIdeas({ wanting, batches, per: basis === 'day' ? 7 * weeks : Math.max(1, portions), eatenToo: basis === 'day', have: new Set(diet.foods.map(({ food }) => food.sourceFoodId)), dayScale: basis === 'day' ? 1 : portions / (7 * weeks), limits, limitsWith }, db);
+  const ideas = await findIdeas({ wanting, batches, per: basis === 'day' ? days : meals, eatenToo: basis === 'day', have: new Set(diet.foods.map(({ food }) => food.sourceFoodId)), dayScale: basis === 'day' ? 1 : mealsPerDay, limits, limitsWith }, db);
   return {
-    period, basis, weeks, week: now, startsOn: rotation.startsOn, mealShare: mine?.mealShare ?? null, who: mine && { age: mine.age, sex: mine.sex },
+    period, basis, weeks, week: now, startsOn: rotation.startsOn, mealShare: mine?.mealShare ?? null, mealsPerDay, who: mine && { age: mine.age, sex: mine.sex },
     batches: batches.map(({ recipe, portions: made }) => ({ recipeId: recipe.id, name: recipe.name, portions: made })), emptyRecipes: [...new Set(empty.map(({ recipe }) => recipe.name))],
     regular: { foods: diet.foods.length, supplements: diet.supplements.length },
     coverage: bestCoverage(totals), gaps: gaps.map((gap) => ({ ...gap, ideas: ideas.get(gap.key) ?? [] })), others: totals.filter(({ key }) => !targets.some(({ nutrient }) => nutrient === key)),

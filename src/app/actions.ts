@@ -22,7 +22,7 @@ export type ActionResult = { error: string } | undefined;
 const FIELD_LABELS: Record<string, string> = {
   name: 'Name', sourceUrl: 'Link to the original', servings: 'Portions it makes', proteinPerPortion: 'Protein', tweaks: 'My tweaks',
   tags: 'Tags', ingredients: 'Ingredient', steps: 'Step', cookedOn: 'Date', rating: 'Rating', notes: 'Notes', portions: 'Portions',
-  quantity: 'Amount', measure: 'Measure', timesPerWeek: 'Times a week', doses: 'Nutrient', mealShare: 'Share for one meal',
+  quantity: 'Amount', measure: 'Measure', timesPerWeek: 'Times a week', doses: 'Nutrient', mealShare: 'Share for one meal', mealsPerDay: 'Prepped meals a day',
   dateOfBirth: 'Date of birth', sex: 'Sex', proteinTarget: 'Protein',
   grams: 'Weight', shareEaten: 'Share eaten', foodId: 'Food', usdaFoodId: 'USDA food',
 };

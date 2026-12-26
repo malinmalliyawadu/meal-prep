@@ -75,8 +75,9 @@ export default async function NutritionPage({ searchParams }: PageProps<'/nutrit
       </nav>
       <section className="nutrition">
         {nothing ? <p>{period === 'week' ? 'There’s no batch this week.' : 'There are no recipes in your rotation yet.'} {period === 'week' ? <Link href="/nutrition?period=rotation">See the whole rotation</Link> : <Link href="/rotation">Set up the rotation</Link>}</p> : (
-          <p>{daily ? 'An average day' : 'An average meal'} {period === 'week' ? (name ? `this week, with ${name}` : 'this week, with no batch') : `across your ${day.weeks}-week rotation`}. It assumes you eat every portion{daily && `, plus ${day.regular.foods} regular ${day.regular.foods === 1 ? 'food' : 'foods'} and ${day.regular.supplements} ${day.regular.supplements === 1 ? 'supplement' : 'supplements'}`}.</p>
+          <p>{daily ? 'An average day' : 'An average meal'} {period === 'week' ? (name ? `this week, with ${name}` : 'this week, with no batch') : `across your ${day.weeks}-week rotation`}.{daily && ` It counts ${day.batches.length ? 'your prepped meals, plus ' : ''}${day.regular.foods} regular ${day.regular.foods === 1 ? 'food' : 'foods'} and ${day.regular.supplements} ${day.regular.supplements === 1 ? 'supplement' : 'supplements'}.`}</p>
         )}
+        {day.who && <p>Prepped meals per day: <strong>{day.mealsPerDay}</strong>. <Link href="/diet#meals">Change</Link></p>}
       </section>
       {!nothing && <Glance day={day} />}
       {(!nothing || !day.who || !daily) && <section className="nutrition">
@@ -92,6 +93,7 @@ export default async function NutritionPage({ searchParams }: PageProps<'/nutrit
       {day.limits.length > 0 && (
         <section className="nutrition">
           <h2>Above a limit</h2>
+          {!daily && <p>For a whole day, with your prepped meals, regular foods and supplements.</p>}
           <ul className="foods">{day.limits.map((item) => { const { title, detail } = describeOver(item, 'food'); return <li key={item.label}><strong>{title}</strong><small>{detail} <a href={item.sourceUrl} target="_blank" rel="noreferrer">Source<span className="visually-hidden"> for {item.label}</span></a></small></li>; })}</ul>
         </section>
       )}
