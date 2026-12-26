@@ -104,7 +104,7 @@ One meal cannot show that someone is low in anything, so never say so from this.
 
   server.registerTool('get_nutrition_profile', {
     title: 'Get the nutrition profile', annotations: READ,
-    description: `An average day across this week or the whole rotation, biggest likely gap first, with foods and swaps that would help. It assumes every portion is eaten. Food and supplements are kept apart.
+    description: `An average day across this week or the whole rotation, biggest likely gap first, with foods and swaps that would help. The day is the average portion across the batches, weighted by portions, times "preppedMealsPerDay", plus regular foods and supplements. The user sets preppedMealsPerDay on the site. Food and supplements are kept apart.
 "basis" is average_meal until the user ticks on the site that their regular foods cover most of what they eat. Then nothing can be called likely low. It becomes average_day once they have.
 Suggestions and their effects are worked out from the food database. Offer only these, with the effect given. Also lists regular foods and supplements, with the ids their tools need.`,
     inputSchema: z.strictObject({ period: z.enum(PERIODS).default('week').describe('week is this week. rotation is once through every batch') }),
@@ -114,7 +114,7 @@ Suggestions and their effects are worked out from the food database. Offer only 
     return {
       period, basis: daily ? 'average_day' : 'average_meal', caution: CAUTION, sources: SOURCES,
       ...(!day.who ? { targets: NO_PROFILE } : { targetsFor: day.who }), ...(!daily && { mealSharePercent: day.mealShare }),
-      weeks: day.weeks, batches: day.batches, recipesWithNoIngredients: day.emptyRecipes, coveragePercent: percent(day.coverage),
+      preppedMealsPerDay: day.mealsPerDay, weeks: day.weeks, batches: day.batches, recipesWithNoIngredients: day.emptyRecipes, coveragePercent: percent(day.coverage),
       nutrients: day.gaps.map((gap) => ({
         ...gapView(gap, day.foodsUsed, daily, day.mealShare!),
         ...(gap.ideas.length && { wouldHelp: gap.ideas.map((idea) => ({ suggestion: describeIdea(idea, new Set(day.batches.map(({ recipeId }) => recipeId)).size), adds: round(idea.amount), unit: gap.unit, per: daily ? 'day' : 'meal', percentOfTarget: percent(idea.percent / 100), source: `${SHORT[idea.source as FoodSource]} ${idea.sourceFoodId}` })) }),

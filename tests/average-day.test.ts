@@ -133,14 +133,34 @@ describe('the average day', () => {
     expect(day.gaps.some(({ status }) => status === 'likely_low')).toBe(false);
     expect(day.gaps.flatMap(({ ideas }) => ideas).some(({ kind }) => kind === 'eat')).toBe(false);
   });
-  it('spreads this week over seven days, and the rotation over all its weeks', async () => {
+  it('counts two prepped meals a day until you change it, and follows the setting', async () => {
     await setDietSettings({ coversMost: true });
-    expect(await row('week', 'iron')).toMatchObject({ status: 'likely_low' });
-    expect((await row('week', 'iron')).total).toBeCloseTo(4.5);
-    // The second recipe is scaled from 2 servings to 4 portions: 700 g rice, 3.5 mg. So 35 mg over 14 days.
+    // 31.5 mg over 4 portions is 7.875 mg each. The average need is 8 mg.
+    expect(await row('week', 'iron')).toMatchObject({ status: 'on_track', total: expect.closeTo(15.75) });
+    await setDietSettings({ mealsPerDay: 1 });
+    expect(await getAverageDay({ period: 'week' })).toMatchObject({ mealsPerDay: 1 });
+    expect(await row('week', 'iron')).toMatchObject({ status: 'likely_low', total: expect.closeTo(7.875) });
+  });
+  it('averages the portions across the rotation, weighted by how many each batch makes', async () => {
+    await setDietSettings({ coversMost: true });
+    // The second recipe is scaled from 2 servings to 4 portions: 700 g rice, 3.5 mg. So 35 mg over 8 portions, twice a day.
     const both = await getAverageDay({ period: 'rotation' });
-    expect([both.weeks, both.gaps.find(({ key }) => key === 'iron')!.total]).toEqual([2, 2.5]);
+    expect([both.weeks, both.gaps.find(({ key }) => key === 'iron')!.total]).toEqual([2, 8.75]);
     expect(both.gaps.find(({ key }) => key === 'iron')!.from.contributors.map(({ name }) => name)).toEqual(['Tomatoes', 'White rice']);
+    // With 2 portions of plain rice, 33.25 mg over 6 portions.
+    const [red, plain] = both.batches;
+    await updateRotation({ action: 'set_order', slots: [{ recipeId: red!.recipeId, portions: 4 }, { recipeId: plain!.recipeId, portions: 2 }], thisWeek: 1 });
+    expect((await row('rotation', 'iron')).total).toBeCloseTo((33.25 / 6) * 2);
+  });
+  it('gives the same day and the same suggestions however many portions a batch makes', async () => {
+    await setDietSettings({ coversMost: true, mealsPerDay: 1 });
+    const four = await row('week', 'iron');
+    const { recipeId } = (await getAverageDay({ period: 'week' })).batches[0]!;
+    await updateRotation({ action: 'set_order', slots: [{ recipeId, portions: 8 }], thisWeek: 1 });
+    const eight = await row('week', 'iron');
+    expect(eight.total).toBeCloseTo(four.total);
+    expect(eight.ideas.map(({ sourceFoodId }) => sourceFoodId)).toEqual(four.ideas.map(({ sourceFoodId }) => sourceFoodId));
+    expect(eight.ideas[0]!.amount).toBeCloseTo(four.ideas[0]!.amount);
   });
   it('adds regular foods and supplements, apart', async () => {
     await setDietSettings({ coversMost: true });
@@ -149,21 +169,24 @@ describe('the average day', () => {
     expect(await row('week', 'calcium')).toMatchObject({ status: 'on_track', food: 300, supplements: 600, total: 900 });
   });
   it('suggests foods and swaps that fit, with their effect worked out from the database', async () => {
-    await setDietSettings({ coversMost: true });
+    await setDietSettings({ coversMost: true, mealsPerDay: 1 });
     const { ideas } = await row('week', 'iron');
-    // 60 g × 4 portions of spinach is 8.4 mg over 7 days. 30 g of almonds 3 times is 7.2 mg over 7 days.
+    // 60 g of spinach in the day's one portion is 2.1 mg. 30 g of almonds 3 times is 7.2 mg over 7 days.
     expect(ideas.map((idea) => [idea.kind, idea.sourceFoodId, idea.recipes])).toEqual([['add', 'X1238', ['Red rice']], ['eat', 'Q1025', []]]);
-    expect(ideas.map(({ amount }) => amount)).toEqual([expect.closeTo(1.2), expect.closeTo(7.2 / 7)]);
-    // Swapping 700 g of rice gains 100 mg per 100 g, so 700 mg over 7 days.
+    expect(ideas.map(({ amount }) => amount)).toEqual([expect.closeTo(2.1), expect.closeTo(7.2 / 7)]);
+    // Swapping the 175 g of rice in a portion gains 100 mg per 100 g.
     const swap = (await row('week', 'magnesium')).ideas[0]!;
-    expect([describeIdea(swap), swap.amount]).toEqual(['Swap white rice for brown rice in Red rice', expect.closeTo(100)]);
+    expect([describeIdea(swap), swap.amount]).toEqual(['Swap white rice for brown rice in Red rice', expect.closeTo(175)]);
+    // Two portions a day double what a recipe change adds.
+    await setDietSettings({ mealsPerDay: 2 });
+    expect((await row('week', 'magnesium')).ideas[0]!.amount).toBeCloseTo(350);
   });
   it('does not suggest spinach for calcium, as little of it is absorbed', async () => {
     await setDietSettings({ coversMost: true });
     expect(await row('week', 'calcium')).toMatchObject({ status: 'likely_low', ideas: [] });
   });
   it('does not suggest what you already eat, or anything that takes you over a limit', async () => {
-    await setDietSettings({ coversMost: true });
+    await setDietSettings({ coversMost: true, mealsPerDay: 1 });
     // 10 g of these nuts 3 times a week is 386 µg of selenium a day, over the 330 µg limit.
     expect((await getAverageDay({ period: 'week' })).gaps.flatMap(({ ideas }) => ideas).some(({ sourceFoodId }) => sourceFoodId === 'Q10005')).toBe(false);
     await saveRegularFood(null, { foodId: await idOf('almonds'), quantity: 1, timesPerWeek: 1 });
@@ -187,7 +210,7 @@ describe('the average day', () => {
   });
   it('counts meal prep towards limits, even before you tick the box', async () => {
     await saveSupplement(null, { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 42, unit: 'mg' }] });
-    expect((await getAverageDay({ period: 'week' })).limits).toMatchObject([{ nutrient: 'iron', food: expect.closeTo(4.5), supplements: 42 }]);
+    expect((await getAverageDay({ period: 'week' })).limits).toMatchObject([{ nutrient: 'iron', food: expect.closeTo(15.75), supplements: 42 }]);
   });
   it('counts plants per week', async () => {
     expect((await getAverageDay({ period: 'rotation' })).plants).toEqual({ perWeek: 0.5, names: ['tomato'] });

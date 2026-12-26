@@ -14,7 +14,7 @@ export const profileInput = z.strictObject({
   proteinTarget: z.number().min(20, 'Use 20 to 400 g').max(400, 'Use 20 to 400 g').nullable().default(null),
 }).refine(({ dateOfBirth }) => { const age = ageOn(dateOfBirth, todayInNz()); return age >= YOUNGEST && age <= 120; }, { path: ['dateOfBirth'], message: `The targets here are for ages ${YOUNGEST} to 120` });
 
-const columns = { dateOfBirth: nutritionProfile.dateOfBirth, sex: nutritionProfile.sex, proteinTarget: nutritionProfile.proteinTarget, mealShare: nutritionProfile.mealShare, coversMost: nutritionProfile.coversMost };
+const columns = { dateOfBirth: nutritionProfile.dateOfBirth, sex: nutritionProfile.sex, proteinTarget: nutritionProfile.proteinTarget, mealShare: nutritionProfile.mealShare, mealsPerDay: nutritionProfile.mealsPerDay, coversMost: nutritionProfile.coversMost };
 export type NutritionProfile = NonNullable<Awaited<ReturnType<typeof getNutritionProfile>>>;
 /** Empty until you fill it in. There is no default age or sex, because a wrong one gives wrong targets. */
 export async function getNutritionProfile(db: Executor = getDb()) {
@@ -39,5 +39,5 @@ export async function getMyTargets(db: Executor = getDb(), today = todayInNz()) 
   const age = ageOn(profile.dateOfBirth, today);
   const rows = await db.select().from(nutrientTargets).where(eq(nutrientTargets.sex, profile.sex)).orderBy(asc(nutrientTargets.ageFrom));
   const targets = pickTargets(rows, age, profile.proteinTarget).sort((a, b) => NUTRITION_KEYS.indexOf(a.nutrient) - NUTRITION_KEYS.indexOf(b.nutrient));
-  return { age, sex: profile.sex, mealShare: profile.mealShare, coversMost: profile.coversMost, targets };
+  return { age, sex: profile.sex, mealShare: profile.mealShare, mealsPerDay: profile.mealsPerDay, coversMost: profile.coversMost, targets };
 }
