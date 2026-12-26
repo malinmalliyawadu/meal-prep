@@ -154,7 +154,7 @@ export async function changeSupplement(id: string | null, input: z.input<typeof 
   });
 }
 
-export const dietSettingsInput = z.strictObject({ mealShare: z.number().min(1, 'Use 1 to 100').max(100, 'Use 1 to 100'), mealsPerDay: z.number().min(0.1, 'Use 0.1 to 10').max(10, 'Use 0.1 to 10'), coversMost: z.boolean() }).partial();
+export const dietSettingsInput = z.strictObject({ mealShare: z.number().min(1, 'Use 1 to 100').max(100, 'Use 1 to 100'), coversMost: z.boolean() }).partial();
 export async function setDietSettings(input: z.input<typeof dietSettingsInput>, db: Executor = getDb()) {
   const changes = parse(dietSettingsInput, input);
   return db.transaction(async (tx) => {

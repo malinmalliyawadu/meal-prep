@@ -162,12 +162,11 @@ describe('comparing one meal', () => {
   it('starts at about a third, ticked off, and keeps both when your age is edited', async () => {
     await expect(setDietSettings({ mealShare: 40 })).rejects.toThrow('date of birth');
     await setNutritionProfile(thirtyFive);
-    expect(await getNutritionProfile()).toMatchObject({ mealShare: 33, mealsPerDay: 2, coversMost: false });
-    expect(await setDietSettings({ mealShare: 40, mealsPerDay: 1.5, coversMost: true })).toMatchObject({ before: { mealShare: 33, mealsPerDay: 2 }, after: { mealShare: 40, mealsPerDay: 1.5, coversMost: true } });
+    expect(await getNutritionProfile()).toMatchObject({ mealShare: 33, coversMost: false });
+    expect(await setDietSettings({ mealShare: 40, coversMost: true })).toMatchObject({ before: { mealShare: 33 }, after: { mealShare: 40, coversMost: true } });
     await setNutritionProfile({ ...thirtyFive, proteinTarget: 120 });
-    expect(await getNutritionProfile()).toMatchObject({ mealShare: 40, mealsPerDay: 1.5, coversMost: true, proteinTarget: 120 });
+    expect(await getNutritionProfile()).toMatchObject({ mealShare: 40, coversMost: true, proteinTarget: 120 });
     await expect(setDietSettings({ mealShare: 0 })).rejects.toThrow('1 to 100');
-    await expect(setDietSettings({ mealsPerDay: 0 })).rejects.toThrow('0.1 to 10');
   });
   it('uses your protein target, and the most to have for sodium', async () => {
     await setNutritionProfile({ ...thirtyFive, proteinTarget: 120 });

@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, date, index, integer, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { AISLES, COLOUR_KEYS, DEFAULT_MEALS_PER_DAY, RATINGS, RECIPE_STATUSES, UNITS } from '../domain/constants';
+import { AISLES, COLOUR_KEYS, RATINGS, RECIPE_STATUSES, UNITS } from '../domain/constants';
 import { COOKING_METHODS } from '../domain/cooking';
+import { MARKS, MEALS } from '../domain/meals';
 import { WEIGHED_AS, WEIGHT_UNITS } from '../domain/food-weight';
 import { FOOD_SOURCE_KEYS, NUTRIENT_KEYS, VALUE_KINDS } from '../domain/nutrients';
 import { NUTRITION_KEYS } from '../domain/nutrition';
@@ -94,6 +95,7 @@ export const cookLogs = pgTable('cook_logs', {
   check('cook_logs_dated', sql`${t.cookedOn} is not null or ${t.dateNote} <> ''`),
 ]);
 
+/** What to cook next, in order. Cooking a recipe moves it to the back. */
 export const rotationSlots = pgTable('rotation_slots', {
   id: uuid('id').primaryKey().defaultRandom(),
   position: integer('position').notNull(),
@@ -101,23 +103,41 @@ export const rotationSlots = pgTable('rotation_slots', {
   portions: integer('portions').notNull().default(4),
 }, (t) => [index('rotation_slots_position').on(t.position), check('rotation_slots_portions_positive', sql`${t.portions} > 0`)]);
 
-/** Single row: which slot falls on which week. Every other week is counted from here. */
-export const rotationState = pgTable('rotation_state', {
-  id: integer('id').primaryKey().default(1),
-  anchorWeek: date('anchor_week', { mode: 'string' }).notNull(),
-  anchorSlotId: uuid('anchor_slot_id').notNull().references(() => rotationSlots.id, { onDelete: 'restrict' }),
+/** Cooked food to eat. Portions left are worked out: made, plus your correction, minus the meals recorded from it. */
+export const batches = pgTable('batches', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  recipeId: uuid('recipe_id').notNull().references(() => recipes.id, { onDelete: 'restrict' }),
+  /** Empty for leftovers. One cook is one batch, so this is unique. */
+  cookLogId: uuid('cook_log_id').unique().references(() => cookLogs.id, { onDelete: 'restrict' }),
+  portionsMade: integer('portions_made').notNull(),
+  correction: integer('correction').notNull().default(0),
+  createdAt: at('created_at').notNull().defaultNow(),
+}, (t) => [index('batches_recipe').on(t.recipeId), check('batches_portions_positive', sql`${t.portionsMade} > 0`)]);
+
+/** One row each for lunch and dinner, as things stood at the end of "settled_to". Later days are worked out from here. */
+export const mealPlans = pgTable('meal_plans', {
+  meal: text('meal', { enum: MEALS }).primaryKey(),
+  currentBatchId: uuid('current_batch_id').references(() => batches.id, { onDelete: 'restrict' }),
+  nextBatchId: uuid('next_batch_id').references(() => batches.id, { onDelete: 'restrict' }),
+  settledTo: date('settled_to', { mode: 'string' }).notNull(),
 }, (t) => [
-  check('rotation_state_single_row', sql`${t.id} = 1`),
-  check('rotation_state_monday', sql`extract(isodow from ${t.anchorWeek}) = 1`),
+  check('meal_plans_meal_valid', sql`${t.meal} in (${oneOf(MEALS)})`),
+  check('meal_plans_different', sql`${t.currentBatchId} <> ${t.nextBatchId}`),
 ]);
 
-export const rotationOverrides = pgTable('rotation_overrides', {
-  weekStart: date('week_start', { mode: 'string' }).primaryKey(),
-  kind: text('kind', { enum: ['skip', 'swap'] }).notNull(),
-  recipeId: uuid('recipe_id').references(() => recipes.id, { onDelete: 'restrict' }),
+/** What happened at a meal. A day with no row is either still to come or not known. */
+export const mealRecords = pgTable('meal_records', {
+  date: date('date', { mode: 'string' }).notNull(),
+  meal: text('meal', { enum: MEALS }).notNull(),
+  status: text('status', { enum: MARKS }).notNull(),
+  batchId: uuid('batch_id').references(() => batches.id, { onDelete: 'restrict' }),
+  /** Counted as eaten because the day passed, not because you said so. */
+  assumed: boolean('assumed').notNull().default(false),
 }, (t) => [
-  check('rotation_overrides_monday', sql`extract(isodow from ${t.weekStart}) = 1`),
-  check('rotation_overrides_shape', sql`(${t.kind} = 'skip' and ${t.recipeId} is null) or (${t.kind} = 'swap' and ${t.recipeId} is not null)`),
+  primaryKey({ columns: [t.date, t.meal] }), index('meal_records_batch').on(t.batchId),
+  check('meal_records_meal_valid', sql`${t.meal} in (${oneOf(MEALS)})`),
+  check('meal_records_status_valid', sql`${t.status} in (${oneOf(MARKS)})`),
+  check('meal_records_batch_given', sql`(${t.status} = 'skipped') = (${t.batchId} is null)`),
 ]);
 
 export const shoppingLists = pgTable('shopping_lists', {
@@ -286,8 +306,6 @@ export const nutritionProfile = pgTable('nutrition_profile', {
   proteinTarget: amount('protein_target'),
   /** Percent of the day that one meal should cover. */
   mealShare: amount('meal_share').notNull().default(33),
-  /** How many prepped portions you eat on an average day. */
-  mealsPerDay: amount('meals_per_day').notNull().default(DEFAULT_MEALS_PER_DAY),
   /** Your regular foods and supplements are most of what you eat. Until then, nothing is called likely low. */
   coversMost: boolean('covers_most').notNull().default(false),
   updatedAt: at('updated_at').notNull().defaultNow(),
@@ -296,7 +314,6 @@ export const nutritionProfile = pgTable('nutrition_profile', {
   check('nutrition_profile_sex_valid', sql`${t.sex} in (${oneOf(SEXES)})`),
   check('nutrition_profile_protein_positive', sql`${t.proteinTarget} > 0`),
   check('nutrition_profile_share_valid', sql`${t.mealShare} > 0 and ${t.mealShare} <= 100`),
-  check('nutrition_profile_meals_valid', sql`${t.mealsPerDay} > 0 and ${t.mealsPerDay} <= 10`),
 ]);
 
 /** Food you eat most weeks besides your meal prep. */

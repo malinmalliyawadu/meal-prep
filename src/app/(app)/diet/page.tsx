@@ -46,8 +46,8 @@ export default async function DietPage() {
         <Link className="button quiet" href="/diet/supplements/new"><Plus aria-hidden />Add a supplement</Link>
       </section>
       <section>
-        <h2 id="meals">How meals are compared</h2>
-        {profile ? <DietSettings mealShare={profile.mealShare} mealsPerDay={profile.mealsPerDay} coversMost={profile.coversMost} /> : <><p>Add your date of birth and sex first, so there are targets to compare with.</p><Link className="button quiet" href="/settings">Open settings</Link></>}
+        <h2>How meals are compared</h2>
+        {profile ? <DietSettings mealShare={profile.mealShare} coversMost={profile.coversMost} /> : <><p>Add your date of birth and sex first, so there are targets to compare with.</p><Link className="button quiet" href="/settings">Open settings</Link></>}
       </section>
       {stopped.foods.length + stopped.supplements.length > 0 && (
         <section>

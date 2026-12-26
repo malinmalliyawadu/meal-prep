@@ -2,10 +2,13 @@ import { and, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb, type Executor } from '../db';
 import { cookLogs, recipes } from '../db/schema';
-import { MAX_PORTIONS, RATINGS } from '../domain/constants';
+import { DEFAULT_PORTIONS, MAX_PORTIONS, RATINGS } from '../domain/constants';
 import type { CookStats } from '../domain/cooks';
 import { formatDate, TIME_ZONE, todayInNz } from '../domain/dates';
+import { addBatch, batchOfCook, setPortionsMade, settleMeals, useForInput } from './batches';
 import { parse, ServiceError } from './errors';
+import { lockMeals } from './lock';
+import { getRotation, moveCookedToBack } from './rotation';
 
 const cookedOn = z.iso.date('Use a real date, like 2026-12-25')
   .refine((date) => date <= todayInNz(), { error: () => `Use a date up to today, ${formatDate(todayInNz())}` });
@@ -15,7 +18,7 @@ const cookFields = {
   notes: z.string().trim().max(5000),
   portions: z.int('Use a whole number').min(1).max(MAX_PORTIONS).nullable(),
 };
-export const newCookInput = z.strictObject({ recipeId: z.uuid('Use a recipe id'), ...cookFields }).partial().required({ recipeId: true });
+export const newCookInput = z.strictObject({ recipeId: z.uuid('Use a recipe id'), ...cookFields, useFor: useForInput }).partial().required({ recipeId: true });
 export const cookChangesInput = z.strictObject(cookFields).partial();
 export const cookLogFilter = z.strictObject({
   recipeId: z.uuid('Use a recipe id').optional(),
@@ -58,31 +61,46 @@ export async function getCookLog(input: z.input<typeof cookLogFilter> = {}, db: 
   )).orderBy(...newestFirst).limit(limit);
 }
 
-/** Records a cook. With no date given, it was today in New Zealand. */
+/**
+ * Records a cook, adds its portions as a batch and moves the recipe to the back of the rotation. With no date given, it was today in New Zealand.
+ * The same recipe on the same day is the same cook, so a second try returns the first one and changes nothing.
+ */
 export async function logCook(input: NewCook, db: Executor = getDb()) {
-  const { recipeId, ...fields } = parse(newCookInput, input);
+  const { recipeId, useFor = {}, ...fields } = parse(newCookInput, input);
   return db.transaction(async (tx) => {
+    await lockMeals(tx);
     const [recipe] = await tx.select({ id: recipes.id }).from(recipes).where(eq(recipes.id, recipeId));
     if (!recipe) throw new ServiceError('not_found', 'That recipe does not exist.');
-    const [created] = await tx.insert(cookLogs).values({ recipeId, ...fields, cookedOn: fields.cookedOn ?? todayInNz() }).returning({ id: cookLogs.id });
-    return { cook: await getCook(created!.id, tx), stats: await getCookStats(recipeId, tx) };
+    const date = fields.cookedOn ?? todayInNz();
+    const [same] = await tx.select({ id: cookLogs.id }).from(cookLogs).where(and(eq(cookLogs.recipeId, recipeId), eq(cookLogs.cookedOn, date), isNull(cookLogs.archivedAt))).limit(1);
+    if (same) return { cook: await getCook(same.id, tx), batch: await batchOfCook(same.id, tx), stats: await getCookStats(recipeId, tx), alreadyLogged: true };
+
+    const [later] = await tx.select({ id: cookLogs.id }).from(cookLogs).where(and(eq(cookLogs.recipeId, recipeId), gte(cookLogs.cookedOn, date), isNull(cookLogs.archivedAt))).limit(1);
+    const portions = fields.portions ?? (await getRotation(tx)).order.find((slot) => slot.recipe.id === recipeId)?.portions ?? DEFAULT_PORTIONS;
+    const [created] = await tx.insert(cookLogs).values({ recipeId, ...fields, portions, cookedOn: date }).returning({ id: cookLogs.id });
+    const batch = await addBatch(tx, { recipeId, cookLogId: created!.id, portionsMade: portions }, useFor);
+    // Filling in an old cook does not change what is due next.
+    if (!later) await moveCookedToBack(tx, recipeId);
+    return { cook: await getCook(created!.id, tx), batch, stats: await getCookStats(recipeId, tx), alreadyLogged: false };
   });
 }
 
 /** Changes only the fields given. Setting a date replaces a "day not recorded" note. */
 export async function updateCook(id: string, input: CookChanges, db: Executor = getDb()) {
   const fields = parse(cookChangesInput, input);
-  return change(id, db, { ...fields, ...(fields.cookedOn && { dateNote: '' }) });
+  return change(id, db, { ...fields, ...(fields.cookedOn && { dateNote: '' }) }, (tx) => (fields.portions === undefined ? undefined : setPortionsMade(tx, id, fields.portions)));
 }
 
-/** Takes an entry out of the log and the counts. It can be put back. */
+/** Takes an entry out of the log and the counts, along with any portions left. It can be put back. */
 export async function setCookArchived(id: string, archived: boolean, db: Executor = getDb()) {
-  return change(id, db, { archivedAt: archived ? new Date() : null });
+  return change(id, db, { archivedAt: archived ? new Date() : null }, settleMeals);
 }
 
-async function change(id: string, db: Executor, values: Partial<typeof cookLogs.$inferInsert>) {
+async function change(id: string, db: Executor, values: Partial<typeof cookLogs.$inferInsert>, first: (tx: Executor) => unknown) {
   return db.transaction(async (tx) => {
+    await lockMeals(tx);
     const before = await getCook(id, tx);
+    await first(tx);
     if (Object.keys(values).length) await tx.update(cookLogs).set(values).where(eq(cookLogs.id, id));
     return { before, after: await getCook(id, tx) };
   });

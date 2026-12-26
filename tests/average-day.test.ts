@@ -1,5 +1,5 @@
 import { gzipSync } from 'node:zlib';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FoodPack, PackedFood } from '../src/domain/food-files';
 import { pickIdeas, type Idea } from '../src/domain/food-ideas';
 import { barOf, compareDay, compareMeal, sortGaps } from '../src/domain/gaps';
@@ -9,13 +9,14 @@ import { plantOf } from '../src/domain/plants';
 import type { DailyTarget } from '../src/domain/targets';
 import { describeGain, describeIdea, showPercent } from '../src/lib/nutrition-text';
 import { getAverageDay, plainName } from '../src/services/average-day';
+import { addLeftovers, correctPortions, listBatches, markMeal, setMealBatch } from '../src/services/batches';
 import { saveRegularFood, saveSupplement, setDietSettings } from '../src/services/diet';
 import { importFoodData, searchFoods } from '../src/services/foods';
 import { getRecipeAmounts, setIngredientMatch } from '../src/services/ingredient-foods';
 import { addRecipe } from '../src/services/recipes';
 import { updateRotation } from '../src/services/rotation';
 import { setNutritionProfile } from '../src/services/targets';
-import { weekStart, todayInNz } from '../src/domain/dates';
+import { todayInNz } from '../src/domain/dates';
 import { emptyDatabase } from './helpers';
 
 const target = (nutrient: NutritionRow, amount: number, ear: number | null, other: Partial<DailyTarget> = {}): DailyTarget => ({ nutrient, ageFrom: 19, ageTo: null, unit: 'mg', amount, ear, kind: ear === null ? 'ai' : 'rdi', limit: null, limitKind: null, limitCovers: null, sourceUrl: '', checkedOn: '2026-12-25', yours: null, ...other });
@@ -112,107 +113,136 @@ const idOf = async (query: string) => (await searchFoods({ query }))[0]!.id;
 const confirmAll = async (recipeId: string) => { for (const line of (await getRecipeAmounts(recipeId)).lines) await setIngredientMatch({ ingredientId: line.ingredientId, canned: line.canned, foodId: line.match.food!.id }); };
 
 describe('the average day', () => {
+  let [red, plain] = ['', ''];
+  // Monday, so the whole week is still to come.
   beforeEach(async () => {
     await emptyDatabase();
+    // Loaded in real time, because the food list is kept in memory until its import time changes.
     await importFoodData(gzipSync(JSON.stringify(pack)));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-28T00:00:00Z'));
     await setNutritionProfile({ dateOfBirth: `${Number(todayInNz().slice(0, 4)) - 35}-01-01`, sex: 'female' });
-    // The whole batch has 2,800 g tomato (28 mg iron) and 700 g rice (3.5 mg iron, 140 mg magnesium).
-    const red = await addRecipe({ name: 'Red rice', servings: 4, ingredients: [{ name: 'Tomatoes', quantity: 2800, unit: 'g' }, { name: 'White rice', quantity: 700, unit: 'g' }] });
-    const plain = await addRecipe({ name: 'Plain rice', servings: 2, ingredients: [{ name: 'White rice', quantity: 350, unit: 'g' }] });
-    await confirmAll(red.id);
-    await updateRotation({ action: 'set_order', slots: [{ recipeId: red.id, portions: 4 }, { recipeId: plain.id, portions: 4 }], thisWeek: 1 });
+    // A portion has 700 g tomato (7 mg iron) and 175 g rice (0.875 mg iron, 35 mg magnesium).
+    red = (await addRecipe({ name: 'Red rice', servings: 4, ingredients: [{ name: 'Tomatoes', quantity: 2800, unit: 'g' }, { name: 'White rice', quantity: 700, unit: 'g' }] })).id;
+    // Scaled from 2 servings, a portion has 175 g rice.
+    plain = (await addRecipe({ name: 'Plain rice', servings: 2, ingredients: [{ name: 'White rice', quantity: 350, unit: 'g' }] })).id;
+    await confirmAll(red);
+    await updateRotation({ action: 'set_order', slots: [{ recipeId: red, portions: 4 }, { recipeId: plain, portions: 4 }] });
   });
+  afterEach(() => void vi.useRealTimers());
+  const [RED, PLAIN] = [7.875, 0.875];
+  const eat = async (recipeId: string, portionsLeft: number, useFor: object) => (await addLeftovers({ recipeId, portionsLeft, useFor })).id;
+  const redAllWeek = () => eat(red, 14, { lunch: 'now', dinner: 'now' });
   const row = async (period: 'week' | 'rotation', key: NutritionRow) => (await getAverageDay({ period })).gaps.find((gap) => gap.key === key)!;
+  const ironOn = async (date: string) => (await getAverageDay({ date })).gaps.find((gap) => gap.key === 'iron')!;
 
+  it('works out a day from two different recipes', async () => {
+    await setDietSettings({ coversMost: true });
+    await eat(red, 4, { lunch: 'now' });
+    await eat(plain, 4, { dinner: 'now' });
+    await saveRegularFood(null, { foodId: await idOf('milk'), quantity: 250, timesPerWeek: 7 });
+    await saveSupplement(null, { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 5, unit: 'mg' }] });
+    const day = await getAverageDay({ date: '2026-12-28' });
+    expect(day).toMatchObject({ period: 'day', unknownMeals: 0, days: [{ planned: true, meals: [{ meal: 'lunch', batch: { recipe: { name: 'Red rice' } } }, { meal: 'dinner', batch: { recipe: { name: 'Plain rice' } } }] }] });
+    expect(await ironOn('2026-12-28')).toMatchObject({ food: expect.closeTo(RED + PLAIN), supplements: 5, total: expect.closeTo(RED + PLAIN + 5) });
+    expect(day.gaps.find(({ key }) => key === 'calcium')!.total).toBeCloseTo(300);
+    expect(day.gaps.flatMap(({ ideas }) => ideas)).toEqual([]);
+  });
+  it('averages the week from eaten and planned days, and labels the planned ones', async () => {
+    await setDietSettings({ coversMost: true });
+    await redAllWeek();
+    const other = await eat(plain, 10, {});
+    vi.setSystemTime(new Date('2026-12-30T00:00:00Z'));
+    // Red for two days, then plain dinners from Wednesday.
+    await setMealBatch({ meal: 'dinner', current: other });
+    const { days, unknownMeals } = await getAverageDay({ period: 'week' });
+    expect(days.map(({ planned }) => planned)).toEqual([false, false, true, true, true, true, true]);
+    expect(unknownMeals).toBe(0);
+    expect((await row('week', 'iron')).total).toBeCloseTo((9 * RED + 5 * PLAIN) / 7);
+    const each = await Promise.all(days.map(async ({ date }) => (await ironOn(date)).total));
+    expect((await row('week', 'iron')).total).toBeCloseTo(each.reduce((sum, amount) => sum + amount, 0) / 7);
+  });
+  it('treats skipped, empty and unrecorded meals as missing, not zero', async () => {
+    await setDietSettings({ coversMost: true });
+    await redAllWeek();
+    await markMeal({ meal: 'lunch', status: 'skipped' });
+    expect(await getAverageDay({ period: 'week' })).toMatchObject({ unknownMeals: 1, coverage: expect.closeTo(13 / 14) });
+    expect(await ironOn('2026-12-28')).toMatchObject({ status: 'not_enough_data', from: { coverage: 0.5 } });
+    expect((await getAverageDay({ period: 'week' })).days[0]).toMatchObject({ planned: true, protein: null });
+    await correctPortions({ batchId: (await listBatches())[0]!.id, portionsLeft: 4 });
+    // Four portions of fourteen meals.
+    expect(await getAverageDay({ period: 'week' })).toMatchObject({ unknownMeals: 10, coverage: expect.closeTo(4 / 14) });
+    expect(new Set((await getAverageDay({ period: 'week' })).gaps.map(({ status }) => status))).toEqual(new Set(['not_enough_data']));
+  });
   it('compares an average meal until you say the rest is there', async () => {
+    await redAllWeek();
     const day = await getAverageDay({ period: 'week' });
     expect(day.basis).toBe('meal');
-    // 31.5 mg over 4 portions, against 33% of 18 mg.
-    expect((await row('week', 'iron')).total).toBeCloseTo(7.875);
+    // Against 33% of 18 mg.
+    expect((await row('week', 'iron')).total).toBeCloseTo(RED);
     expect((await row('week', 'iron')).goal).toBeCloseTo(5.94);
     expect(day.gaps.some(({ status }) => status === 'likely_low')).toBe(false);
     expect(day.gaps.flatMap(({ ideas }) => ideas).some(({ kind }) => kind === 'eat')).toBe(false);
   });
-  it('counts two prepped meals a day until you change it, and follows the setting', async () => {
+  it('averages the portions across the rotation, weighted by how many each recipe makes', async () => {
     await setDietSettings({ coversMost: true });
-    // 31.5 mg over 4 portions is 7.875 mg each. The average need is 8 mg.
-    expect(await row('week', 'iron')).toMatchObject({ status: 'on_track', total: expect.closeTo(15.75) });
-    await setDietSettings({ mealsPerDay: 1 });
-    expect(await getAverageDay({ period: 'week' })).toMatchObject({ mealsPerDay: 1 });
-    expect(await row('week', 'iron')).toMatchObject({ status: 'likely_low', total: expect.closeTo(7.875) });
-  });
-  it('averages the portions across the rotation, weighted by how many each batch makes', async () => {
-    await setDietSettings({ coversMost: true });
-    // The second recipe is scaled from 2 servings to 4 portions: 700 g rice, 3.5 mg. So 35 mg over 8 portions, twice a day.
-    const both = await getAverageDay({ period: 'rotation' });
-    expect([both.weeks, both.gaps.find(({ key }) => key === 'iron')!.total]).toEqual([2, 8.75]);
-    expect(both.gaps.find(({ key }) => key === 'iron')!.from.contributors.map(({ name }) => name)).toEqual(['Tomatoes', 'White rice']);
-    // With 2 portions of plain rice, 33.25 mg over 6 portions.
-    const [red, plain] = both.batches;
-    await updateRotation({ action: 'set_order', slots: [{ recipeId: red!.recipeId, portions: 4 }, { recipeId: plain!.recipeId, portions: 2 }], thisWeek: 1 });
-    expect((await row('rotation', 'iron')).total).toBeCloseTo((33.25 / 6) * 2);
-  });
-  it('gives the same day and the same suggestions however many portions a batch makes', async () => {
-    await setDietSettings({ coversMost: true, mealsPerDay: 1 });
-    const four = await row('week', 'iron');
-    const { recipeId } = (await getAverageDay({ period: 'week' })).batches[0]!;
-    await updateRotation({ action: 'set_order', slots: [{ recipeId, portions: 8 }], thisWeek: 1 });
-    const eight = await row('week', 'iron');
-    expect(eight.total).toBeCloseTo(four.total);
-    expect(eight.ideas.map(({ sourceFoodId }) => sourceFoodId)).toEqual(four.ideas.map(({ sourceFoodId }) => sourceFoodId));
-    expect(eight.ideas[0]!.amount).toBeCloseTo(four.ideas[0]!.amount);
+    const both = (await row('rotation', 'iron'));
+    expect(both.total).toBeCloseTo(((4 * RED + 4 * PLAIN) / 8) * 2);
+    expect(both.from.contributors.map(({ name }) => name)).toEqual(['Tomatoes', 'White rice']);
+    await updateRotation({ action: 'set_order', slots: [{ recipeId: red, portions: 4 }, { recipeId: plain, portions: 2 }] });
+    expect((await row('rotation', 'iron')).total).toBeCloseTo(((4 * RED + 2 * PLAIN) / 6) * 2);
   });
   it('adds regular foods and supplements, apart', async () => {
     await setDietSettings({ coversMost: true });
+    await redAllWeek();
     await saveRegularFood(null, { foodId: await idOf('milk'), quantity: 250, timesPerWeek: 7 });
     await saveSupplement(null, { name: 'Calcium', timesPerWeek: 7, doses: [{ nutrient: 'calcium', amount: 600, unit: 'mg' }] });
     expect(await row('week', 'calcium')).toMatchObject({ status: 'on_track', food: 300, supplements: 600, total: 900 });
   });
   it('suggests foods and swaps that fit, with their effect worked out from the database', async () => {
-    await setDietSettings({ coversMost: true, mealsPerDay: 1 });
+    await setDietSettings({ coversMost: true });
+    await eat(plain, 14, { lunch: 'now', dinner: 'now' });
     const { ideas } = await row('week', 'iron');
-    // 60 g of spinach in the day's one portion is 2.1 mg. 30 g of almonds 3 times is 7.2 mg over 7 days.
-    expect(ideas.map((idea) => [idea.kind, idea.sourceFoodId, idea.recipes])).toEqual([['add', 'X1238', ['Red rice']], ['eat', 'Q1025', []]]);
-    expect(ideas.map(({ amount }) => amount)).toEqual([expect.closeTo(2.1), expect.closeTo(7.2 / 7)]);
-    // Swapping the 175 g of rice in a portion gains 100 mg per 100 g.
+    // 30 g of almonds 3 times is 7.2 mg over 7 days.
+    expect(ideas.find(({ kind }) => kind === 'eat')).toMatchObject({ sourceFoodId: 'Q1025', amount: expect.closeTo(7.2 / 7) });
+    // Swapping the 175 g of rice in both portions gains 100 mg per 100 g.
     const swap = (await row('week', 'magnesium')).ideas[0]!;
-    expect([describeIdea(swap), swap.amount]).toEqual(['Swap white rice for brown rice in Red rice', expect.closeTo(175)]);
-    // Two portions a day double what a recipe change adds.
-    await setDietSettings({ mealsPerDay: 2 });
-    expect((await row('week', 'magnesium')).ideas[0]!.amount).toBeCloseTo(350);
+    expect([describeIdea(swap), swap.amount]).toEqual(['Swap white rice for brown rice in Plain rice', expect.closeTo(350)]);
   });
   it('does not suggest spinach for calcium, as little of it is absorbed', async () => {
     await setDietSettings({ coversMost: true });
+    await redAllWeek();
     expect(await row('week', 'calcium')).toMatchObject({ status: 'likely_low', ideas: [] });
   });
   it('does not suggest what you already eat, or anything that takes you over a limit', async () => {
-    await setDietSettings({ coversMost: true, mealsPerDay: 1 });
+    await setDietSettings({ coversMost: true });
+    await eat(plain, 14, { lunch: 'now', dinner: 'now' });
     // 10 g of these nuts 3 times a week is 386 µg of selenium a day, over the 330 µg limit.
     expect((await getAverageDay({ period: 'week' })).gaps.flatMap(({ ideas }) => ideas).some(({ sourceFoodId }) => sourceFoodId === 'Q10005')).toBe(false);
     await saveRegularFood(null, { foodId: await idOf('almonds'), quantity: 1, timesPerWeek: 1 });
-    expect((await row('week', 'iron')).ideas.map(({ sourceFoodId }) => sourceFoodId)).toEqual(['X1238']);
+    expect((await row('week', 'iron')).ideas.some(({ sourceFoodId }) => sourceFoodId === 'Q1025')).toBe(false);
   });
   it('does not guess about a recipe with no ingredients', async () => {
     await setDietSettings({ coversMost: true });
     const empty = await addRecipe({ name: 'Mystery', servings: 4 });
-    const red = (await getAverageDay({ period: 'week' })).batches[0]!;
-    await updateRotation({ action: 'set_order', slots: [{ recipeId: red.recipeId, portions: 4 }, { recipeId: empty.id, portions: 4 }], thisWeek: 1 });
-    const day = await getAverageDay({ period: 'rotation' });
+    await eat(red, 7, { lunch: 'now' });
+    await eat(empty.id, 7, { dinner: 'now' });
+    const day = await getAverageDay({ period: 'week' });
     expect([day.coverage, day.emptyRecipes, new Set(day.gaps.map(({ status }) => status))]).toEqual([0.5, ['Mystery'], new Set(['not_enough_data'])]);
     expect(day.gaps.flatMap(({ ideas }) => ideas)).toEqual([]);
   });
-  it('copes with a week off, and with no targets', async () => {
-    await updateRotation({ action: 'skip', week: weekStart(todayInNz()) });
+  it('copes with no batches, and with no targets', async () => {
     const day = await getAverageDay({ period: 'week' });
-    expect([day.batches, day.coverage, day.plants]).toEqual([[], 0, { perWeek: 0, names: [] }]);
+    expect([day.batches, day.coverage, day.plants, day.unknownMeals]).toEqual([[], 0, [], 14]);
     await emptyDatabase();
     expect(await getAverageDay({ period: 'rotation' })).toMatchObject({ who: null, gaps: [], limits: [], batches: [] });
   });
   it('counts meal prep towards limits, even before you tick the box', async () => {
+    await redAllWeek();
     await saveSupplement(null, { name: 'Iron', timesPerWeek: 7, doses: [{ nutrient: 'iron', amount: 42, unit: 'mg' }] });
-    expect((await getAverageDay({ period: 'week' })).limits).toMatchObject([{ nutrient: 'iron', food: expect.closeTo(15.75), supplements: 42 }]);
+    expect((await getAverageDay({ period: 'week' })).limits).toMatchObject([{ nutrient: 'iron', food: expect.closeTo(2 * RED), supplements: 42 }]);
   });
-  it('counts plants per week', async () => {
-    expect((await getAverageDay({ period: 'rotation' })).plants).toEqual({ perWeek: 0.5, names: ['tomato'] });
+  it('lists the plants eaten', async () => {
+    expect((await getAverageDay({ period: 'rotation' })).plants).toEqual(['tomato']);
   });
 });

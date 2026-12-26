@@ -2,7 +2,7 @@ import { Apple, BookOpen, CalendarDays, NotebookPen, ShoppingBasket } from 'luci
 import Link from 'next/link';
 
 const TABS = [
-  { href: '/', label: 'This week', Icon: CalendarDays },
+  { href: '/', label: 'Today', Icon: CalendarDays },
   { href: '/recipes', label: 'Recipes', Icon: BookOpen },
   { href: '/shopping', label: 'Shopping', Icon: ShoppingBasket },
   { href: '/nutrition', label: 'Nutrition', Icon: Apple },

@@ -3,6 +3,7 @@ import { CookForm } from '@/components/cook-form';
 import { COLOURS } from '@/domain/constants';
 import { todayInNz } from '@/domain/dates';
 import { requireUser } from '@/lib/auth';
+import { getMealPlan } from '@/services/batches';
 import { loadRecipe, readPortions } from '../load';
 
 type Props = PageProps<'/recipes/[id]/log'>;
@@ -16,5 +17,6 @@ export async function generateViewport({ params }: Props): Promise<Viewport> {
 export default async function LogCookPage({ params, searchParams }: Props) {
   await requireUser();
   const { id, name, colour } = await loadRecipe((await params).id);
-  return <main><CookForm recipe={{ id, name, colour }} cook={null} today={todayInNz()} portions={readPortions((await searchParams).portions)} /></main>;
+  const { lunch, dinner } = await getMealPlan({ days: 1 });
+  return <main><CookForm recipe={{ id, name, colour }} cook={null} today={todayInNz()} portions={readPortions((await searchParams).portions)} current={{ lunch: lunch.current?.recipe.name ?? null, dinner: dinner.current?.recipe.name ?? null }} /></main>;
 }

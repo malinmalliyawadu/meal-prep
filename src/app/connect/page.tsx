@@ -30,7 +30,7 @@ export default async function ConnectPage({ searchParams }: PageProps<'/connect'
           <>
             <h1>This request has expired</h1>
             <p>Go back to Claude and connect again.</p>
-            <Link className="button quiet" href="/">Go to this week</Link>
+            <Link className="button quiet" href="/">Go to today</Link>
           </>
         )}
       </div>

@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '../src/db';
-import { cookLogs, ingredients, rotationSlots, rotationState } from '../src/db/schema';
+import { cookLogs, ingredients, rotationSlots } from '../src/db/schema';
 import { seed } from '../src/db/seed';
 import { addRecipe, getRecipe, listIngredients, searchRecipes, setRecipeArchived, updateRecipe } from '../src/services/recipes';
 import { emptyDatabase } from './helpers';
@@ -116,7 +116,6 @@ it('seeds names and links once, without inventing ingredients', async () => {
   expect(all.every((recipe) => recipe.ingredientCount === 0 && recipe.sourceUrl && recipe.proteinPerPortion === null)).toBe(true);
   const slots = await db.select().from(rotationSlots).orderBy(rotationSlots.position);
   const named = slots.map((slot) => all.find((recipe) => recipe.id === slot.recipeId)!.name);
-  expect(named).toEqual(['Halal cart chicken and rice', 'Beef and lentil bolognese', 'Chicken fried rice', 'Chicken tinga bowls', 'Lo mein']);
-  expect((await db.select().from(rotationState))[0]).toMatchObject({ anchorWeek: '2026-12-28', anchorSlotId: slots[1]!.id });
-  expect(await db.select().from(cookLogs)).toMatchObject([{ recipeId: slots[0]!.recipeId, rating: 'love', cookedOn: null }]);
+  expect(named).toEqual(['Beef and lentil bolognese', 'Chicken fried rice', 'Chicken tinga bowls', 'Lo mein', 'Halal cart chicken and rice']);
+  expect(await db.select().from(cookLogs)).toMatchObject([{ recipeId: slots.at(-1)!.recipeId, rating: 'love', cookedOn: null }]);
 });

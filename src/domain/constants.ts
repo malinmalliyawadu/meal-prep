@@ -18,8 +18,6 @@ export type Rating = (typeof RATINGS)[number];
 export const RECIPE_STATUSES = ['draft', 'active'] as const;
 
 export const DEFAULT_PORTIONS = 4;
-/** Prepped meals eaten a day, until you set your own. */
-export const DEFAULT_MEALS_PER_DAY = 2;
 export const MAX_PORTIONS = 20;
 export const PROTEIN_TARGET = { min: 35, max: 45 } as const;
 

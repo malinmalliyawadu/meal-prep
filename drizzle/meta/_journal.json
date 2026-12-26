@@ -71,6 +71,20 @@
       "when": 1798259323129,
       "tag": "0009_prepped_meals_per_day",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798260184267,
+      "tag": "0010_meal_batches",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798260184704,
+      "tag": "0011_rotation_without_weeks",
+      "breakpoints": true
     }
   ]
 }

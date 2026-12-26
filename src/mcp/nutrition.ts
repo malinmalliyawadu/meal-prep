@@ -104,27 +104,32 @@ One meal cannot show that someone is low in anything, so never say so from this.
 
   server.registerTool('get_nutrition_profile', {
     title: 'Get the nutrition profile', annotations: READ,
-    description: `An average day across this week or the whole rotation, biggest likely gap first, with foods and swaps that would help. The day is the average portion across the batches, weighted by portions, times "preppedMealsPerDay", plus regular foods and supplements. The user sets preppedMealsPerDay on the site. Food and supplements are kept apart.
-"basis" is average_meal until the user ticks on the site that their regular foods cover most of what they eat. Then nothing can be called likely low. It becomes average_day once they have.
+    description: `An average day, biggest likely gap first, with foods and swaps that would help. Food and supplements are kept apart.
+"week" averages Monday to Sunday of this week. Each day is the lunch and dinner portions eaten, or planned for meals still to come, plus regular foods and supplements. "days" lists them: say which are planned. "rotation" is once through every recipe, at two portions a day. Give a date instead to see that one day.
+A skipped meal, or one with no batch or no record, is unknown and lowers the coverage. It is never counted as zero. "unknownMeals" is how many there are.
+"basis" is average_meal until the user ticks on the site that their regular foods cover most of what they eat. Then nothing can be called likely low. It becomes average_day once they have. An average meal is worked out from the known meals only.
 Suggestions and their effects are worked out from the food database. Offer only these, with the effect given. Also lists regular foods and supplements, with the ids their tools need.`,
-    inputSchema: z.strictObject({ period: z.enum(PERIODS).default('week').describe('week is this week. rotation is once through every batch') }),
-  }, ({ period }) => reply(async () => {
-    const [day, diet] = [await getAverageDay({ period }), await getRestOfDiet()];
+    inputSchema: z.strictObject({ period: z.enum(PERIODS).default('week').describe('Not used when a date is given'), date: z.iso.date().optional().describe('One day, like 2026-12-28') }),
+  }, ({ period, date }) => reply(async () => {
+    const [day, diet] = [await getAverageDay(date ? { date } : { period }), await getRestOfDiet()];
     const daily = day.basis === 'day';
     return {
-      period, basis: daily ? 'average_day' : 'average_meal', caution: CAUTION, sources: SOURCES,
+      ...(date ? { date } : { period }), basis: date ? 'one_day' : daily ? 'average_day' : 'average_meal', caution: CAUTION, sources: SOURCES,
+      ...(date && { note: `One day cannot show that someone is low in anything, so never say so from this.${day.coversMost ? '' : ' The user has not said that their regular foods are all here, so the day may be missing some.'}` }),
       ...(!day.who ? { targets: NO_PROFILE } : { targetsFor: day.who }), ...(!daily && { mealSharePercent: day.mealShare }),
-      preppedMealsPerDay: day.mealsPerDay, weeks: day.weeks, batches: day.batches, recipesWithNoIngredients: day.emptyRecipes, coveragePercent: percent(day.coverage),
+      unknownMeals: day.unknownMeals,
+      ...(period === 'rotation' && !date ? {} : { days: day.days.map(({ date: on, planned, meals, protein }) => ({ date: on, planned, ...Object.fromEntries(meals.map(({ meal, status, batch }) => [meal, { status, recipe: batch?.recipe.name ?? null }])), ...(!date && { proteinG: protein === null ? null : round(protein) }) })) }),
+      recipes: day.batches, recipesWithNoIngredients: day.emptyRecipes, coveragePercent: percent(day.coverage),
       nutrients: day.gaps.map((gap) => ({
-        ...gapView(gap, day.foodsUsed, daily, day.mealShare!),
+        ...gapView(gap, day.foodsUsed, daily, day.mealShare!), ...(date && gap.status !== 'not_enough_data' && { status: undefined }),
         ...(gap.ideas.length && { wouldHelp: gap.ideas.map((idea) => ({ suggestion: describeIdea(idea, new Set(day.batches.map(({ recipeId }) => recipeId)).size), adds: round(idea.amount), unit: gap.unit, per: daily ? 'day' : 'meal', percentOfTarget: percent(idea.percent / 100), source: `${SHORT[idea.source as FoodSource]} ${idea.sourceFoodId}` })) }),
       })),
       noDailyTarget: day.others.map((total) => figure(total, day.foodsUsed)),
-      aboveLimit: day.limits.map(limitView), differentPlantsPerWeek: { average: round(day.plants.perWeek), plants: day.plants.names, note: 'There is no official target or way to count' },
+      aboveLimit: day.limits.map(limitView), differentPlants: { count: day.plants.length, plants: day.plants, note: 'There is no official target or way to count' },
       regularFoods: diet.foods.map(regularFoodView), supplements: diet.supplements.map(supplementView),
       notCountedNow: { regularFoods: diet.stopped.foods.map(regularFoodView), supplements: diet.stopped.supplements.map(supplementView) },
       foodsUsed: day.foodsUsed.map(({ source, foodId, usdaFoodId, ...food }) => ({ ...food, source: SHORT[source], sourceFoodId: foodId, ...(usdaFoodId && { vitaminKFromUsda: usdaFoodId }) })),
-      url: link(period === 'rotation' ? '/nutrition?period=rotation' : '/nutrition'),
+      url: link(date ? `/nutrition?date=${date}` : period === 'rotation' ? '/nutrition?period=rotation' : '/nutrition'),
     };
   }));
 
